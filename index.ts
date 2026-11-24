@@ -51,7 +51,7 @@ const ACTION_GLYPHS: Record<string, string> = {
 
 const ROLE_GLYPHS: Record<string, string> = {
 	master: "\u{F521}", // crown
-	lead: "\u{F024}", // flag
+	lead: "\u{F0C0}", // users
 };
 
 const render = (details: unknown, text: string) => ({ content: [{ type: "text" as const, text }], details });
