@@ -1,0 +1,128 @@
+# omp-meta-orchestration — Scope & Plan (v2)
+
+Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtbar** in eigenen Terminal-Fenstern; Kommunikation läuft über einen prozessübergreifenden IRC-Dateibus. Vorbild für die Rollentrennung: `~/workspace/omp-herdr-tools`. Herdr selbst entfällt.
+
+## 1. Ziel
+
+- Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (bevorzugt WezTerm) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
+- Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
+- Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `resume`.
+
+Ein Lead hat ein eigenes Kontextfenster, eine eigene Session-Datei und ein eigenes Terminal. Worker bleiben `task`-Subagenten des Leads.
+
+## 2. Warum kein RPC (v1 verworfen)
+
+- Ein RPC-Lead ist unsichtbar. Der Nutzer will ihn im Terminal sehen. Der komplette NDJSON-Wire-Client entfällt.
+- OMPs `IrcBus`/`AgentRegistry` sind **prozessglobal** ("the main session plus every subagent") — kein Cross-Process-Bus. Für Leads in verschiedenen Projekten und Prozessen braucht es einen Dateibus mit derselben Semantik.
+- `wezterm cli spawn --new-window` funktioniert aus dem OMP-Prozess: Pane-ID zurück, `~/.local/bin` im PATH des neuen Panes. Getestet: Pane 18.
+- Interaktive TUI + Dateipostfach + `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` funktioniert: Nachricht im Postfach → Turn → Antwort `TERMOK`, 7,6 s inklusive 5 s Startzeit, Pane 19.
+
+## 3. Architektur
+
+```text
+Master (Meta-Session, Tool `meta_orchestration`)
+├── wezterm cli spawn --new-window -- omp …   → Lead A (Projekt A, TUI sichtbar)
+├── wezterm cli spawn --new-window -- omp …   → Lead B (Projekt B, TUI sichtbar)
+└── Dateibus  ~/.omp/agent/irc/
+      agents/<name>.json     Register: role, project, cwd, pid, paneId, sessionFile, heartbeat
+      inbox/<name>/*.json    Nachrichten: id, from, to, body, ts, broadcast?
+```
+
+- Jeder **main**-Agent (Master und Lead) hat die Extension geladen, die sein Postfach alle 500 ms pollt und Nachrichten per `pi.sendMessage` zustellt. Idle ⇒ Turn startet; busy ⇒ `nextTurn`-Queue.
+- **Subagents** (`ctx.agent.kind === "sub"`) pollen nicht und dürfen das Tool nicht benutzen.
+- **Register**: Jeder main-Agent schreibt bei `session_start` seinen Eintrag, aktualisiert ihn per Heartbeat (10 s) und markiert ihn bei `session_shutdown` als beendet. Die PID im Eintrag ist die des OMP-Prozesses.
+- **Master-Identität**: `ADA_AGENT_NAME` oder `master`; Kollision ⇒ `master-<pid>`. Jeder Lead erhält `ADA_MASTER=<master>`.
+- **Lead-Identität**: `ADA_ROLE=lead`, `ADA_AGENT_NAME=<name>`, `ADA_MASTER=<master>`.
+
+## 4. Terminal-Adapter
+
+Reihenfolge, erster Treffer gewinnt:
+
+1. `wezterm cli spawn --new-window --cwd <cwd> -- env … omp` → Pane-ID.
+2. `wezterm start --cwd <cwd> -- env … omp` (neues GUI-Fenster, keine Pane-ID).
+3. `xdg-terminal-exec sh -c 'cd <cwd> && exec env … omp'` (XDG-Spec; auf diesem System nicht installiert).
+4. `gnome-terminal --working-directory=<cwd> -- env … omp`.
+
+`close`: `wezterm cli kill-pane --pane-id <id>`; ohne Pane-ID `kill <pid>`.
+`resume`: gleiches Fenster mit `omp --resume <sessionFile>`.
+
+Warum diese Reihenfolge: WezTerm ist die Präferenz und läuft; `xdg-terminal-exec` fehlt; `gnome-terminal` ist der vorhandene System-Fallback.
+
+## 5. Tool-API
+
+Ein einziges Tool, Name **`meta_orchestration`**. Jeder Call ist damit eindeutig von `task`, `read`, `write` und Co. getrennt:
+
+`meta_orchestration({ action: "spawn", name: "starsearch-lead", cwd: "~/workspace/star-search" })`
+
+Der Präfix sitzt am Tool-Namen, nicht an jeder Aktion; die Aktionen bleiben kurz. Die Tool-Beschreibung beginnt mit `Meta-orchestration:` und grenzt explizit ab: Leads in eigenen Terminals und ein IRC-Bus, **keine** `task`-Subagenten.
+
+| `action` | Felder | Wirkung |
+|---|---|---|
+| `list` | – | Register: Name, Rolle, Projekt, PID, Pane, Status, Heartbeat |
+| `spawn` | `name`, `cwd`, `prompt?`, `wait?`, `model?`, `role?` | Terminal + OMP-Lead; wartet optional auf `hello`, sendet optional das Briefing |
+| `send` | `to`, `text` | IRC-Nachricht an Lead/Master (`to:"all"` nur Master) |
+| `wait` | `from?`, `timeoutMs?` | auf die nächste Bus-Nachricht warten (optional von einem Absender) |
+| `read` | `target`, `lines?` | letzte Assistant-Nachricht aus der Lead-Session-JSONL |
+| `close` | `target` | Pane killen, Prozess beenden, Register schließen |
+| `resume` | `name`, `cwd?` | Lead aus seiner Session-Datei in neuem Fenster starten |
+
+- `target`/`from`/`to`: exakter Name, sonst eindeutiges Präfix; bei Mehrdeutigkeit Kandidatenliste.
+- `spawn wait:"hello"` wartet auf die Registrierung des Leads, `wait:"turn"` zusätzlich auf seinen ersten Turn.
+- `read` liest die Session-Datei, nicht das Terminal; kein PTY-Parsing.
+
+## 6. Nachrichten und Zustellung
+
+Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`rename` in `inbox/<to>/`.
+
+- Zustellung ist **at-least-once**: Datei wird nach `sendMessage` gelöscht; ein Crash dazwischen kann ein Duplikat erzeugen. Kein Exactly-once.
+- Offline-Leads: Nachricht bleibt im Postfach und wird beim nächsten Start zugestellt. Kein TTL in v1; `list` zeigt das Alter.
+- Ein Postfach hat genau einen Empfänger; kein Locking nötig.
+- **Auto-Notify**: Bei terminalem `agent_end` (`kind=main`, nicht `willContinue`/`awaitingAsyncWork`) sendet ein Lead eine einzeilige Nachricht an `ADA_MASTER`: `[lead] <name> turn ended — <letzte Zeile>`, 200 Zeichen. Das ersetzt Herdr-Notify und `report`.
+- Lead-zu-Lead-Antworten sind normale `send`-Aufrufe; der Empfänger sieht sie als Custom Message und kann antworten.
+
+## 7. Guards
+
+- `spawn` nur wenn `ctx.agent.kind === "main"` **und** `ADA_ROLE !== "lead"`. Ein Lead spawnt keine Leads.
+- `send`/`wait`/`read` nur für `main`; Subagents bekommen einen Fehler.
+- Broadcast `to:"all"` nur vom Master; Leads senden direkt.
+- Postfach-Polling nur in `main`-Sessions; `session_shutdown` stoppt den Timer.
+
+## 8. Was gegenüber Herdr wegfällt
+
+- Herdr, Panes als Steuerung, PTY-Parsing, `keys`, `explain`, `report`, `mode:"terminal"`.
+- Der RPC-Wire-Client aus v1.
+- Rollen-/Task-Templates: Rolle ist eine Datei (`--append-system-prompt` nicht nötig, der Lead läuft interaktiv; Rolle über `ADA_ROLE` und die globale Lead-Anweisung).
+
+## 9. Fehlerfälle
+
+| Fall | Verhalten |
+|---|---|
+| WezTerm nicht erreichbar | Fallback-Kette; ohne Terminal-Strategie klarer Fehler |
+| Lead stirbt | Heartbeat stale + PID tot ⇒ `dead` in `list`; `close` räumt Pane ab |
+| doppelter Name | Fehler; `list` zeigt den lebenden Eintrag |
+| `send` an unbekannten Namen | Fehler; an bekannten toten Lead Fehler mit `resume`-Hinweis |
+| Master wird beendet | Leads laufen weiter (eigene Terminals); nächster Master findet sie per `list`/`read` |
+| Pane-ID fehlt (`wezterm start`) | `close` per PID |
+| Nachricht doppelt | möglich (at-least-once); Empfänger sieht zwei identische Nachrichten |
+
+## 10. Tests & Abnahme
+
+- **Unit** (ohne Modell, ohne Terminal): Register lesen/schreiben, Nachrichten-JSON, Präfix-Auflösung, Terminal-Kommandoaufbau, JSONL-Parser, Subagent-Guard, Notify-Suppression.
+- **E2E**: `spawn` öffnet ein Pane, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `close` killt das Pane; `resume` lädt die Session.
+- **Beweis-Messung**: interaktive TUI + Dateibus + Antwort `TERMOK` in 7,6 s (5 s Start enthalten), Pane 19.
+- **Abnahme**: alle Aktionen funktionieren; Subagent kann nicht senden; Master sieht nach Neustart die laufenden Leads.
+
+## 11. Meilensteine
+
+1. **M1** Dateibus + Register + Extension-Polling, E2E mit einem Lead.
+2. **M2** Terminal-Adapter + `spawn`/`list`/`close`.
+3. **M3** `send`/`wait`/`read`/`resume`, Guards, Auto-Notify.
+4. **M4** Tests, README, Installation, CHANGELOG.
+
+## 12. Risiken
+
+- **WezTerm-Server** muss laufen; sonst greift der Fallback (andere Flag-Syntax, nicht alle Pfade getestet).
+- **Dateibus** ist at-least-once und hat kein Ordering über Prozesse außer `ts`/`id`.
+- **Agent-Dir global**: Unterschiedliche `PI_CODING_AGENT_DIR`-Profile sehen sich nicht.
+- **`sendMessage`-Wake** ist in einer interaktiven TUI bewiesen, aber nicht unter paralleler Last mit mehreren Leads gemessen.
+- **Terminal-Umgebung** erbt die Umgebung des WezTerm-Servers, nicht die der Meta-Session; env-basierte API-Keys müssen dort vorhanden sein.

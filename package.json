@@ -1,0 +1,15 @@
+{
+	"name": "omp-meta-orchestration",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Meta-orchestration for omp: visible leads in their own terminals, coordinated over a file-based IRC bus.",
+	"omp": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"scripts": {
+		"test": "bun test"
+	}
+}

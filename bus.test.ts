@@ -1,0 +1,152 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	agentStatus,
+	claimName,
+	inboxDir,
+	listEntries,
+	matchesFrom,
+	messageCount,
+	pendingMessages,
+	postMessage,
+	readEntry,
+	readJson,
+	removeMessage,
+	resolveEntry,
+	waitForMessage,
+	waitForRegistration,
+	writeEntry,
+	writeJsonAtomic,
+	type AgentEntry,
+} from "./bus";
+
+const dirs: string[] = [];
+
+async function newBus(): Promise<string> {
+	const dir = await mkdtemp(join(tmpdir(), "meta-bus-"));
+	dirs.push(dir);
+	return dir;
+}
+
+afterEach(async () => {
+	await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+function entry(name: string, overrides: Partial<AgentEntry> = {}): AgentEntry {
+	return {
+		name,
+		role: "lead",
+		project: "star",
+		cwd: "/work/star",
+		pid: process.ppid,
+		startedAt: 1,
+		heartbeat: 1,
+		...overrides,
+	};
+}
+
+describe("register", () => {
+	test("writes atomically: no tmp files remain", async () => {
+		const bus = await newBus();
+		await writeJsonAtomic(join(bus, "probe.json"), { hello: "world" });
+		expect(await readJson<{ hello: string }>(join(bus, "probe.json"))).toEqual({ hello: "world" });
+		expect(await readdir(bus)).toEqual(["probe.json"]);
+	});
+
+	test("entry round trip and listing", async () => {
+		const bus = await newBus();
+		await writeEntry(bus, entry("lead-a"));
+		await writeEntry(bus, entry("lead-b", { role: "master" }));
+		expect((await readEntry(bus, "lead-a"))?.name).toBe("lead-a");
+		expect((await listEntries(bus)).map(item => item.name).sort()).toEqual(["lead-a", "lead-b"]);
+		expect(await listEntries(join(bus, "missing"))).toEqual([]);
+	});
+
+	test("status: ended beats pid, dead pid is dead, own pid is alive", async () => {
+		expect(agentStatus(entry("x", { endedAt: 5 }))).toBe("ended");
+		expect(agentStatus(entry("x", { pid: 999_999 }))).toBe("dead");
+		expect(agentStatus(entry("x", { pid: process.pid }))).toBe("alive");
+		expect(agentStatus(entry("x", { pid: process.ppid }))).toBe("alive");
+	});
+
+	test("claimName keeps the name unless a live other process owns it", async () => {
+		expect(claimName("master", process.pid, undefined)).toBe("master");
+		expect(claimName("master", process.pid, entry("master", { pid: process.ppid }))).toBe(`master-${process.pid}`);
+		expect(claimName("master", process.pid, entry("master", { pid: 999_999 }))).toBe("master");
+		expect(claimName("master", process.pid, entry("master", { pid: process.ppid, endedAt: 3 }))).toBe("master");
+	});
+});
+
+describe("resolveEntry", () => {
+	const entries = [entry("star-lead"), entry("star-critic"), entry("other")];
+
+	test("exact name wins over prefixes", () => {
+		expect(resolveEntry(entries, "star-lead")).toEqual({ entry: entries[0]! });
+		expect(resolveEntry(entries, "other")).toEqual({ entry: entries[2]! });
+	});
+
+	test("unique prefix resolves", () => {
+		expect(resolveEntry(entries, "oth")).toEqual({ entry: entries[2]! });
+	});
+
+	test("ambiguous prefix and unknown name are errors", () => {
+		const ambiguous = resolveEntry(entries, "star-");
+		expect("error" in ambiguous && ambiguous.error).toContain("star-lead, star-critic");
+		const unknown = resolveEntry(entries, "nope");
+		expect("error" in unknown).toBe(true);
+	});
+});
+
+describe("inbox", () => {
+	test("post, peek, remove", async () => {
+		const bus = await newBus();
+		await postMessage(bus, { from: "master", to: "lead", body: "one" });
+		const second = await postMessage(bus, { from: "master", to: "lead", body: "two", broadcast: true });
+		const pending = await pendingMessages(bus, "lead");
+		expect(pending.map(message => message.body).sort()).toEqual(["one", "two"]);
+		expect(pending.find(message => message.body === "two")?.broadcast).toBe(true);
+		expect(await messageCount(bus, "lead")).toBe(2);
+		await removeMessage(bus, "lead", pending.find(message => message.body === "one")!.file);
+		expect((await pendingMessages(bus, "lead")).map(message => message.id)).toEqual([second.id]);
+		expect(await readdir(inboxDir(bus, "lead"))).toHaveLength(1);
+	});
+
+	test("missing inbox reads as empty", async () => {
+		const bus = await newBus();
+		expect(await pendingMessages(bus, "nobody")).toEqual([]);
+		expect(await messageCount(bus, "nobody")).toBe(0);
+	});
+
+	test("matchesFrom accepts exact name and prefix", () => {
+		const message = { id: "1", from: "star-lead", to: "master", body: "", ts: 1 };
+		expect(matchesFrom(message, "star-lead")).toBe(true);
+		expect(matchesFrom(message, "star")).toBe(true);
+		expect(matchesFrom(message, "other")).toBe(false);
+	});
+
+	test("waitForMessage claims a matching message", async () => {
+		const bus = await newBus();
+		await postMessage(bus, { from: "other", to: "master", body: "skip me" });
+		await postMessage(bus, { from: "star-lead", to: "master", body: "TERMOK" });
+		const message = await waitForMessage(bus, "master", { from: "star-lead", timeoutMs: 1_000 });
+		expect(message?.body).toBe("TERMOK");
+		expect(await messageCount(bus, "master")).toBe(1);
+		expect((await pendingMessages(bus, "master"))[0]?.body).toBe("skip me");
+	});
+
+	test("waitForMessage times out", async () => {
+		const bus = await newBus();
+		const started = Date.now();
+		expect(await waitForMessage(bus, "master", { timeoutMs: 150 })).toBeUndefined();
+		expect(Date.now() - started).toBeGreaterThanOrEqual(140);
+	});
+
+	test("waitForRegistration polls until the lead announces itself", async () => {
+		const bus = await newBus();
+		const pending = waitForRegistration(bus, "star-lead", 2_000);
+		setTimeout(() => void writeEntry(bus, entry("star-lead")), 50);
+		expect((await pending)?.name).toBe("star-lead");
+	});
+});

@@ -1,0 +1,116 @@
+# omp-meta-orchestration
+
+Ein Master spawnt sichtbare OMP-Leads in eigenen Terminal-Fenstern (eigener Kontext, eigene Session-Datei) und spricht mit ihnen über einen prozessübergreifenden Dateibus. Ausdrücklich **nicht** für `task`-Subagenten, kein Herdr, kein PTY-Parsing.
+
+## Installation
+
+```bash
+omp plugin install "$HOME/workspace/omp-meta-orchestration"
+```
+
+Jede beteiligte OMP-Instanz muss das Plugin geladen haben — Master und jeder Lead. Ohne die Extension schreibt ein Lead keinen Registereintrag und pollt kein Postfach.
+
+Für Entwicklung und E2E statt Installation:
+
+```bash
+omp -e "$HOME/workspace/omp-meta-orchestration/index.ts"
+export META_ORCHESTRATION_EXTENSION="$HOME/workspace/omp-meta-orchestration/index.ts"
+```
+
+`META_ORCHESTRATION_EXTENSION` liest der Master und gibt sie als `-e <pfad>` an die von `spawn`/`resume` erzeugten Leads weiter.
+
+## Tool-API
+
+Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakten Namen oder ein eindeutiges Präfix; bei Mehrdeutigkeit kommt die Kandidatenliste.
+
+| Aktion | Felder | Wirkung |
+|---|---|---|
+| `list` | – | Register: Name, Rolle, Projekt, PID, Pane, Status (`alive`/`dead`/`ended`), Heartbeat-Alter, Postfachgröße |
+| `spawn` | `name`, `cwd`, `prompt?`, `wait?` (`hello`\|`turn`), `model?`, `role?` | Öffnet Terminal und interaktiven OMP-Lead; `prompt` oder der Continuation-Prompt wird per Bus nachgereicht; `wait:"hello"` wartet auf die Registrierung (30 s), `wait:"turn"` zusätzlich auf die erste Lead-Nachricht (300 s) |
+| `send` | `to`, `text` | IRC-Nachricht an Lead/Master; `to:"all"` nur Master (an alle lebenden Nicht-Master) |
+| `wait` | `from?`, `timeoutMs?` | Blockiert auf die nächste Bus-Nachricht, optional nur von einem Absender (Default 60000 ms) |
+| `read` | `target`, `lines?` | Letzte Assistant-Textnachricht aus der Session-JSONL des Leads, letzte `lines` Zeilen (Default 40) |
+| `close` | `target` | Pane per `wezterm cli kill-pane`, danach `SIGTERM` per PID (omp kann die Pane überleben); Register wird als beendet markiert |
+| `resume` | `name`, `cwd?` | Startet den Lead in neuem Fenster mit `omp --resume <sessionFile>` und sendet den Continuation-Prompt; `cwd` default: gespeichertes `cwd` |
+
+## Beispiele
+
+```ts
+meta_orchestration({
+  action: "spawn",
+  name: "star-lead",
+  cwd: "~/workspace/star-search",
+  prompt: "Projekt star-search. Lies SCOPE.md, plane die nächsten Schritte.",
+  wait: "turn",
+})
+```
+
+```ts
+meta_orchestration({ action: "send", to: "star-lead", text: "Status?" })
+meta_orchestration({ action: "wait", from: "star-lead", timeoutMs: 120000 })
+```
+
+```ts
+meta_orchestration({ action: "read", target: "star-lead", lines: 20 })
+```
+
+```ts
+meta_orchestration({ action: "close", target: "star-lead" })
+```
+
+```ts
+meta_orchestration({ action: "resume", name: "star-lead" })
+```
+
+## Dateibus
+
+- Register: `~/.omp/agent/irc/agents/<name>.json`
+- Postfach: `~/.omp/agent/irc/inbox/<name>/<ts>-<id>.json`
+- Nachricht: `{id, from, to, body, ts, broadcast?}`
+
+Alles wird atomar per `tmp`+`rename` geschrieben; ein Leser sieht nie eine halbe Datei. Jeder `main`-Agent pollt sein Postfach alle 200 ms und stellt Nachrichten per `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` zu.
+
+Zustellung ist **at-least-once**: Die Datei wird nach `sendMessage` gelöscht; ein Crash dazwischen erzeugt ein Duplikat. Offline-Nachrichten bleiben liegen und kommen beim nächsten Start. Kein TTL, keine Reihenfolge über Prozesse außer `ts`/`id`. Heartbeat alle 10 s; `alive`/`dead` ergibt sich aus PID-Lebendigkeit und `endedAt`.
+
+Am terminalen `agent_end` (nicht `willContinue`/`awaitingAsyncWork`) sendet ein Lead automatisch eine einzeilige Nachricht mit `kind: "done"` an `ADA_MASTER`: `[lead] <name> done — <letzte Zeile>`, auf 200 Zeichen gekürzt.
+
+## Identität und Env
+
+| Variable | Bedeutung |
+|---|---|
+| `ADA_ROLE` | Rolle; von `spawn` gesetzt (`lead`, per `role?` überschreibbar). Der Master hat keine `ADA_ROLE` |
+| `ADA_AGENT_NAME` | Registername; Default `master` bzw. `lead` |
+| `ADA_MASTER` | Name des Masters; Ziel des Auto-Notify, wird an Leads vererbt |
+| `WEZTERM_PANE` | Pane-ID, die der Lead selbst ins Register schreibt; Basis für `close` per `kill-pane` |
+| `PI_CODING_AGENT_DIR` | Bus-Wurzel, Default `~/.omp/agent` |
+
+Namenskollision: Ist der Wunschname von einem anderen lebenden Prozess belegt, registriert sich die Session als `<name>-<pid>`.
+
+## Guards
+
+- Subagent (`ctx.agent.kind !== "main"`): jede Aktion wird mit Fehler abgelehnt.
+- Lead (erkennbar an gesetzter `ADA_ROLE`): darf `list`, `send`, `wait`, `read`; nicht `spawn`, `close`, `resume`.
+- `to:"all"` darf nur der Master; Leads senden direkt an einen Empfänger.
+- `close` auf die aufrufende Session ist gesperrt.
+
+## Tests
+
+```bash
+bun test
+```
+
+Deckt Dateibus (Register, Nachrichten, Präfix-Auflösung, Warten), Terminal-argv, JSONL-Parser und Guards ab. Kein E2E in `bun test`.
+
+## E2E
+
+```bash
+bun e2e.ts
+```
+
+Öffnet genau ein sichtbares WezTerm-Fenster mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, schließt das Pane, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis und Fenster selbst auf. Gemessen auf dieser Box: Registrierung nach 2–3 s, Antwort `TERMOK` 0,8–2,4 s nach dem Senden, gesamter Lauf ~9 s.
+
+## Grenzen
+
+- `wezterm cli spawn` braucht den laufenden WezTerm-Mux-Server; sonst Fallback `setsid -f wezterm start`, dann `xdg-terminal-exec`, dann `gnome-terminal`. Ohne Terminal-Strategie klarer Fehler.
+- Das Terminal erbt die Env des WezTerm-Servers, nicht die der Master-Session; env-basierte API-Keys müssen dort stehen. `spawn`/`resume` setzen die Bus-Wurzel (`PI_CODING_AGENT_DIR`) deshalb explizit auf die des Masters; zwei unabhängige Master in verschiedenen Profilen sehen sich trotzdem nicht.
+- `wezterm start` liefert keine Pane-ID; `close` geht dann über die PID.

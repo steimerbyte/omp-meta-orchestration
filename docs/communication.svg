@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" role="img" aria-label="Kommunikationswege der Meta-Orchestration: Master, IRC-Dateibus, Leads in WezTerm, Subagents">
+  <defs>
+    <marker id="arrow-accent" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="8" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L8,3 L0,6 Z" fill="var(--accent)"/>
+    </marker>
+    <marker id="arrow-warning" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="8" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L8,3 L0,6 Z" fill="var(--warning)"/>
+    </marker>
+    <marker id="arrow-error" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="8" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L8,3 L0,6 Z" fill="var(--error)"/>
+    </marker>
+  </defs>
+
+  <text x="480" y="30" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="600" fill="var(--fg)">Meta-Orchestration — Kommunikationswege</text>
+
+  <!-- Master -->
+  <rect x="330" y="52" width="300" height="64" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+  <text x="480" y="78" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="var(--fg)">Master / Meta-Session</text>
+  <text x="480" y="98" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="var(--muted)">Tool: meta_orchestration</text>
+
+  <!-- IRC bus -->
+  <rect x="280" y="230" width="400" height="112" rx="12" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>
+  <text x="480" y="256" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="var(--fg)">IRC-Dateibus</text>
+  <text x="480" y="277" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="var(--muted)">~/.omp/agent/irc/</text>
+  <text x="480" y="297" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">Register: agents/&lt;name&gt;.json · Postfächer: inbox/&lt;name&gt;/</text>
+  <text x="480" y="317" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--accent)">Lead ↔ Lead: send(to:&lt;name&gt;)</text>
+
+  <!-- Master <-> bus -->
+  <path d="M360 116 V228" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="372" y="172" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--accent)">send(to)</text>
+  <path d="M540 230 V118" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="528" y="172" text-anchor="end" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--accent)">notify</text>
+
+  <!-- Bus <-> Lead A -->
+  <path d="M340 342 L235 424" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+  <text x="225" y="392" text-anchor="end" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--accent)">send / wake</text>
+
+  <!-- Bus <-> Lead B -->
+  <path d="M620 342 L725 424" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+  <text x="735" y="392" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--accent)">send / wake</text>
+
+  <!-- Terminal control: master -> leads -->
+  <path d="M330 84 H58 V478 H70" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow-warning)"/>
+  <text x="66" y="270" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--warning)">spawn / close</text>
+  <path d="M630 84 H902 V478 H890" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow-warning)"/>
+  <text x="894" y="270" text-anchor="end" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--warning)">spawn / close</text>
+
+  <!-- Lead A -->
+  <rect x="70" y="430" width="330" height="96" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+  <text x="235" y="458" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="var(--fg)">Lead A — Projekt A</text>
+  <text x="235" y="480" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">WezTerm · OMP-TUI</text>
+  <text x="235" y="499" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">eigenes Kontextfenster · Session-Datei</text>
+  <text x="235" y="516" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">ADA_ROLE=lead</text>
+
+  <!-- Lead B -->
+  <rect x="560" y="430" width="330" height="96" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+  <text x="725" y="458" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="var(--fg)">Lead B — Projekt B</text>
+  <text x="725" y="480" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">WezTerm · OMP-TUI</text>
+  <text x="725" y="499" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">eigenes Kontextfenster · Session-Datei</text>
+  <text x="725" y="516" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">ADA_ROLE=lead</text>
+
+  <!-- Subagents -->
+  <rect x="330" y="584" width="300" height="44" rx="8" fill="var(--surface)" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="480" y="611" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">task-Subagents — intern</text>
+
+  <!-- Lead -> subagents: task -->
+  <path d="M235 526 L380 582" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow-warning)"/>
+  <text x="292" y="560" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--warning)">task</text>
+  <path d="M725 526 L580 582" fill="none" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow-warning)"/>
+  <text x="668" y="560" text-anchor="end" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--warning)">task</text>
+
+  <!-- Subagents -X-> bus -->
+  <path d="M480 584 V344" fill="none" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow-error)"/>
+  <line x1="470" y1="455" x2="490" y2="475" stroke="var(--error)" stroke-width="2.5"/>
+  <line x1="490" y1="455" x2="470" y2="475" stroke="var(--error)" stroke-width="2.5"/>
+  <text x="496" y="469" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--error)">gesperrt</text>
+
+  <!-- Legend -->
+  <line x1="70" y1="664" x2="110" y2="664" stroke="var(--accent)" stroke-width="2"/>
+  <text x="120" y="668" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">IRC-Bus: send / wake / notify</text>
+  <line x1="440" y1="664" x2="480" y2="664" stroke="var(--warning)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="490" y="668" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">Terminal-Kontrolle / task</text>
+  <line x1="756" y1="658" x2="768" y2="670" stroke="var(--error)" stroke-width="2.5"/>
+  <line x1="768" y1="658" x2="756" y2="670" stroke="var(--error)" stroke-width="2.5"/>
+  <text x="778" y="668" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">gesperrt</text>
+</svg>
