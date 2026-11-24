@@ -6,7 +6,7 @@ Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtba
 
 - Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (bevorzugt WezTerm) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
 - Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
-- Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `resume`.
+- Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`.
 
 Ein Lead hat ein eigenes Kontextfenster, eine eigene Session-Datei und ein eigenes Terminal. Worker bleiben `task`-Subagenten des Leads.
 
@@ -38,12 +38,13 @@ Master (Meta-Session, Tool `meta_orchestration`)
 
 Reihenfolge, erster Treffer gewinnt:
 
-1. `wezterm cli spawn --new-window --cwd <cwd> -- env … omp` → Pane-ID.
-2. `wezterm start --cwd <cwd> -- env … omp` (neues GUI-Fenster, keine Pane-ID).
-3. `xdg-terminal-exec sh -c 'cd <cwd> && exec env … omp'` (XDG-Spec; auf diesem System nicht installiert).
-4. `gnome-terminal --working-directory=<cwd> -- env … omp`.
+1. `wezterm cli spawn --new-window --cwd <cwd> -- sh -c 'cd <cwd> && env … omp …; exec sh'` → Pane-ID.
+2. `wezterm start --cwd <cwd> -- sh -c '…'` (neues GUI-Fenster, keine Pane-ID).
+3. `xdg-terminal-exec sh -c 'cd <cwd> && env … omp …; exec sh'` (XDG-Spec; auf diesem System nicht installiert).
+4. `gnome-terminal --working-directory=<cwd> -- sh -c '…'`.
 
 `close`: `wezterm cli kill-pane --pane-id <id>`; ohne Pane-ID `kill <pid>`.
+`restart`: `send-text /exit` in die Pane, auf das PID-Ende warten, dann `send-text 'env … omp --resume <sessionFile>'`; ohne Pane-ID `close` + neues Fenster.
 `resume`: gleiches Fenster mit `omp --resume <sessionFile>`.
 
 Warum diese Reihenfolge: WezTerm ist die Präferenz und läuft; `xdg-terminal-exec` fehlt; `gnome-terminal` ist der vorhandene System-Fallback.
@@ -64,6 +65,7 @@ Der Präfix sitzt am Tool-Namen, nicht an jeder Aktion; die Aktionen bleiben kur
 | `wait` | `from?`, `timeoutMs?` | auf die nächste Bus-Nachricht warten (optional von einem Absender) |
 | `read` | `target`, `lines?` | letzte Assistant-Nachricht aus der Lead-Session-JSONL |
 | `close` | `target` | Pane killen, Prozess beenden, Register schließen |
+| `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten (`/exit` + `--resume`), Pane bleibt; Fallback `close` + neues Fenster |
 | `resume` | `name`, `cwd?` | Lead aus seiner Session-Datei in neuem Fenster starten |
 
 - `target`/`from`/`to`: exakter Name, sonst eindeutiges Präfix; bei Mehrdeutigkeit Kandidatenliste.
@@ -108,7 +110,7 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 ## 10. Tests & Abnahme
 
 - **Unit** (ohne Modell, ohne Terminal): Register lesen/schreiben, Nachrichten-JSON, Präfix-Auflösung, Terminal-Kommandoaufbau, JSONL-Parser, Subagent-Guard, Notify-Suppression.
-- **E2E**: `spawn` öffnet ein Pane, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `close` killt das Pane; `resume` lädt die Session.
+- **E2E**: `spawn` öffnet ein Pane, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `restart` startet OMP in derselben Pane neu (gleiche Pane-ID, neue PID); `close` killt das Pane; `resume` lädt die Session.
 - **Beweis-Messung**: interaktive TUI + Dateibus + Antwort `TERMOK` in 7,6 s (5 s Start enthalten), Pane 19.
 - **Abnahme**: alle Aktionen funktionieren; Subagent kann nicht senden; Master sieht nach Neustart die laufenden Leads.
 

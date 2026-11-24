@@ -31,6 +31,7 @@ Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakte
 | `wait` | `from?`, `timeoutMs?` | Blockiert auf die nächste Bus-Nachricht, optional nur von einem Absender (Default 60000 ms) |
 | `read` | `target`, `lines?` | Letzte Assistant-Textnachricht aus der Session-JSONL des Leads, letzte `lines` Zeilen (Default 40) |
 | `close` | `target` | Pane per `wezterm cli kill-pane`, danach `SIGTERM` per PID (omp kann die Pane überleben); Register wird als beendet markiert |
+| `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten: `/exit` per `send-text`, warten auf das PID-Ende, dann `omp --resume <sessionFile>` in die Shell; ohne Pane-ID Fallback `close` + neues Fenster |
 | `resume` | `name`, `cwd?` | Startet den Lead in neuem Fenster mit `omp --resume <sessionFile>` und sendet den Continuation-Prompt; `cwd` default: gespeichertes `cwd` |
 
 ## Beispiele
@@ -89,9 +90,9 @@ Namenskollision: Ist der Wunschname von einem anderen lebenden Prozess belegt, r
 ## Guards
 
 - Subagent (`ctx.agent.kind !== "main"`): jede Aktion wird mit Fehler abgelehnt.
-- Lead (erkennbar an gesetzter `ADA_ROLE`): darf `list`, `send`, `wait`, `read`; nicht `spawn`, `close`, `resume`.
+- Lead (erkennbar an gesetzter `ADA_ROLE`): darf `list`, `send`, `wait`, `read`; nicht `spawn`, `close`, `restart`, `resume`.
 - `to:"all"` darf nur der Master; Leads senden direkt an einen Empfänger.
-- `close` auf die aufrufende Session ist gesperrt.
+- `close`/`restart` auf die aufrufende Session ist gesperrt.
 
 ## Tests
 
@@ -107,10 +108,10 @@ Deckt Dateibus (Register, Nachrichten, Präfix-Auflösung, Warten), Terminal-arg
 bun e2e.ts
 ```
 
-Öffnet genau ein sichtbares WezTerm-Fenster mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, schließt das Pane, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis und Fenster selbst auf. Gemessen auf dieser Box: Registrierung nach 2–3 s, Antwort `TERMOK` 0,8–2,4 s nach dem Senden, gesamter Lauf ~9 s.
+Öffnet genau ein sichtbares WezTerm-Fenster mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, startet den Lead per `restart` in derselben Pane neu (gleiche Pane-ID, neue PID), schließt das Pane, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis und Fenster selbst auf. Gemessen auf dieser Box: Registrierung nach 2–3 s, Antwort `TERMOK` 0,8–2,4 s nach dem Senden, Restart 1,25 s, gesamter Lauf ~10 s.
 
 ## Grenzen
 
-- `wezterm cli spawn` braucht den laufenden WezTerm-Mux-Server; sonst Fallback `setsid -f wezterm start`, dann `xdg-terminal-exec`, dann `gnome-terminal`. Ohne Terminal-Strategie klarer Fehler.
+- `wezterm cli spawn` braucht den laufenden WezTerm-Mux-Server; sonst Fallback `setsid -f wezterm start`, dann `xdg-terminal-exec`, dann `gnome-terminal`. Ohne Terminal-Strategie klarer Fehler. Die Pane läuft `sh -c '<omp>; exec sh'`, damit `restart` nach `/exit` wieder OMP starten kann.
 - Das Terminal erbt die Env des WezTerm-Servers, nicht die der Master-Session; env-basierte API-Keys müssen dort stehen. `spawn`/`resume` setzen die Bus-Wurzel (`PI_CODING_AGENT_DIR`) deshalb explizit auf die des Masters; zwei unabhängige Master in verschiedenen Profilen sehen sich trotzdem nicht.
-- `wezterm start` liefert keine Pane-ID; `close` geht dann über die PID.
+- `wezterm start` liefert keine Pane-ID; `close` geht dann über die PID, `restart` fällt auf `close` + neues Fenster zurück.

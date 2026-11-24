@@ -26,9 +26,9 @@ import {
 	writeEntry,
 } from "./bus";
 import { capLine, lastAssistantLine, readSessionText, tailLines } from "./session";
-import { closeLead, detectTerminals, spawnLead } from "./terminal";
+import { closeLead, detectTerminals, restartLead, spawnLead } from "./terminal";
 
-const ACTIONS = ["list", "spawn", "send", "wait", "read", "close", "resume"] as const;
+const ACTIONS = ["list", "spawn", "send", "wait", "read", "close", "restart", "resume"] as const;
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const DEFAULT_WAIT_MS = 60_000;
@@ -46,6 +46,7 @@ const ACTION_GLYPHS: Record<string, string> = {
 	wait: "\u{F01C}",
 	read: "\u{F02D}",
 	close: "\u{F00D}",
+	restart: "\u{F01E}",
 	resume: "\u{F021}",
 };
 
@@ -73,7 +74,7 @@ export function checkTool(
 ): string | undefined {
 	if (agentKind !== "main") return "meta_orchestration is main-session only; subagents cannot orchestrate leads";
 	if (!options.isLead) return undefined;
-	if (action === "spawn" || action === "resume" || action === "close") return `a lead cannot ${action} other agents`;
+	if (action === "spawn" || action === "resume" || action === "close" || action === "restart") return `a lead cannot ${action} other agents`;
 	if (action === "send" && options.to === "all") return "only the master can broadcast to all";
 	return undefined;
 }
@@ -234,7 +235,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		text: z.string().optional().describe("send: message body"),
 		from: z.string().optional().describe("wait: only messages from this sender or prefix"),
 		timeoutMs: z.number().optional().describe("wait: timeout, default 60000"),
-		target: z.string().optional().describe("read/close: agent name or unique prefix"),
+		target: z.string().optional().describe("read/close/restart: agent name or unique prefix"),
 		lines: z.number().optional().describe("read: trailing lines of the last assistant message, default 40"),
 	});
 
@@ -244,7 +245,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		name: "meta_orchestration",
 		label: "Meta-Orchestration",
 		description:
-			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, resume. Leads have their own context, session file and terminal. This is not for task subagents.",
+			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, restart, resume. Leads have their own context, session file and terminal. This is not for task subagents.",
 		approval: "exec",
 		loadMode: "essential",
 		parameters,
@@ -406,6 +407,32 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					const current = await readEntry(me.bus, entry.name);
 					if (current) await writeEntry(me.bus, { ...current, heartbeat: Date.now(), endedAt: Date.now() });
 					return render({ target: entry.name, how }, `\u{F00D} closed ${entry.name}: ${how}`);
+				}
+
+				case "restart": {
+					const entry = mustResolve(await listEntries(me.bus), need(params.target, "restart needs a target"));
+					if (entry.name === me.name) throw new Error("refusing to restart the calling session");
+					const cwd = await requireDir(params.cwd ?? entry.cwd);
+					const request = {
+						name: entry.name,
+						cwd,
+						master: me.name,
+						role: entry.role === "master" ? "master" : entry.role,
+						sessionFile: entry.sessionFile,
+						agentDir: agentDir(),
+						extension: env("META_ORCHESTRATION_EXTENSION"),
+					};
+					const outcome =
+						agentStatus(entry) === "alive"
+							? await restartLead({ paneId: entry.paneId, pid: entry.pid }, request, detectTerminals())
+							: await spawnLead(request);
+					await postMessage(me.bus, { from: me.name, to: entry.name, body: CONTINUATION_PROMPT });
+					const parts = [`\u{F01E} restarted ${entry.name} via ${outcome.method}`];
+					if (outcome.paneId) parts.push(`pane ${outcome.paneId}`);
+					return render(
+						{ name: entry.name, cwd, method: outcome.method, paneId: outcome.paneId ?? null, sessionFile: entry.sessionFile },
+						parts.join(", "),
+					);
 				}
 
 				case "resume": {

@@ -21,7 +21,7 @@ import {
 	waitForRegistration,
 } from "./bus";
 import { readSessionText, tailLines } from "./session";
-import { closeLead, spawnLead } from "./terminal";
+import { closeLead, restartLead, spawnLead } from "./terminal";
 
 const bus = busDir();
 const name = `e2e-lead-${process.pid}`;
@@ -79,12 +79,33 @@ try {
 	log("read: last assistant text from the session JSONL:");
 	for (const line of tailLines(text, 3).split("\n")) log(`  | ${line}`);
 
+	// restart in-place: same pane, new omp process (the session file must exist now)
+	const restartedAt = Date.now();
+	const restart = await restartLead(
+		{ paneId: entry.paneId, pid: entry.pid },
+		{ name, cwd, master, role: "lead", sessionFile: entry.sessionFile, agentDir: agentDir(), extension },
+	);
+	const restartDeadline = Date.now() + 60_000;
+	let restarted: AgentEntry | undefined;
+	for (;;) {
+		const current = await readEntry(bus, name);
+		if (current && current.pid !== entry.pid && agentStatus(current) === "alive") {
+			restarted = current;
+			break;
+		}
+		if (Date.now() >= restartDeadline) break;
+		await Bun.sleep(200);
+	}
+	if (!restarted) throw new Error(`restart did not register a live lead; pane tail:\n${paneTail()}`);
+	if (restarted.paneId !== entry.paneId) throw new Error(`restart changed the pane: ${entry.paneId} -> ${restarted.paneId}`);
+	log(`restart: ${restart.method} pane ${restarted.paneId}, pid ${restarted.pid} after ${Date.now() - restartedAt} ms`);
+
 	const listed = (await listEntries(bus)).find(item => item.name === name);
 	if (!listed || agentStatus(listed) !== "alive") throw new Error("list: lead missing or not alive");
 	log(`list: ${listed.name} ${agentStatus(listed)} pid ${listed.pid} pane ${listed.paneId}`);
 
 	const firstPane = paneId;
-	log(`close: ${await closeLead({ paneId: firstPane, pid: entry.pid })}`);
+	log(`close: ${await closeLead({ paneId: firstPane, pid: restarted.pid })}`);
 	paneId = undefined;
 	const closeDeadline = Date.now() + 5_000;
 	for (;;) {
@@ -100,7 +121,7 @@ try {
 		cwd,
 		master,
 		role: "lead",
-		sessionFile: entry.sessionFile,
+		sessionFile: restarted.sessionFile,
 		agentDir: agentDir(),
 		extension,
 	});
@@ -109,7 +130,7 @@ try {
 	let again: AgentEntry | undefined;
 	for (;;) {
 		const current = await readEntry(bus, name);
-		if (current && current.pid !== entry.pid && agentStatus(current) === "alive") {
+		if (current && current.pid !== restarted.pid && agentStatus(current) === "alive") {
 			again = current;
 			break;
 		}

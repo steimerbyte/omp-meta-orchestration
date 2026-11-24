@@ -11,6 +11,7 @@ import {
 	lastNumericLine,
 	launchEnv,
 	ompArgs,
+	restartCommand,
 } from "./terminal";
 
 const all: Terminals = { wezterm: true, setsid: true, xdgTerminalExec: true, gnomeTerminal: true };
@@ -30,21 +31,13 @@ describe("launch specs", () => {
 		);
 		expect(first?.method).toBe("wezterm-cli");
 		expect(first?.capture).toBe(true);
-		expect(first?.args).toEqual([
-			"cli",
-			"spawn",
-			"--new-window",
-			"--cwd",
-			"/work/star",
-			"--",
-			"env",
-			"ADA_ROLE=lead",
-			"ADA_AGENT_NAME=star-lead",
-			"ADA_MASTER=master",
-			"omp",
-			"--model",
-			"openai/gpt-5.2",
-		]);
+		expect(first?.args.slice(0, 7)).toEqual(["cli", "spawn", "--new-window", "--cwd", "/work/star", "--", "sh"]);
+		const line = first?.args[8] ?? "";
+		expect(line).toContain("'ADA_ROLE=lead'");
+		expect(line).toContain("'ADA_AGENT_NAME=star-lead'");
+		expect(line).toContain("'ADA_MASTER=master'");
+		expect(line).toContain("'omp' '--model' 'openai/gpt-5.2'");
+		expect(line.endsWith("; exec sh")).toBe(true);
 		expect(second?.command).toBe("setsid");
 		expect(second?.args.slice(0, 4)).toEqual(["-f", "wezterm", "start", "--cwd"]);
 		expect(second?.capture).toBe(false);
@@ -80,6 +73,12 @@ describe("launch specs", () => {
 		);
 	});
 
+	test("restart command re-runs omp and submits", () => {
+		const line = restartCommand({ ...request, sessionFile: "/s/session.jsonl" });
+		expect(line).toContain("'omp' '--resume' '/s/session.jsonl'");
+		expect(line.endsWith("\r")).toBe(true);
+	});
+
 	test("resume passes --resume and -e", () => {
 		expect(ompArgs({ ...request, sessionFile: "/s/session.jsonl", extension: "/p/index.ts" })).toEqual([
 			"--resume",
@@ -94,22 +93,16 @@ describe("launch specs", () => {
 			spec => spec.method === "xdg-terminal-exec",
 		);
 		const line = xdg?.args[2] ?? "";
-		expect(line.startsWith("cd '/work/my project' && exec ")).toBe(true);
+		expect(line.startsWith("cd '/work/my project' && ")).toBe(true);
+		expect(line.endsWith("; exec sh")).toBe(true);
 		expect(line).toContain("'ADA_AGENT_NAME=star-lead'");
 		expect(line).toContain("'omp'");
 	});
 
 	test("gnome-terminal uses --working-directory", () => {
 		const gnome = buildLaunchSpecs(request, all).find(spec => spec.method === "gnome-terminal");
-		expect(gnome?.args).toEqual([
-			"--working-directory=/work/star",
-			"--",
-			"env",
-			"ADA_ROLE=lead",
-			"ADA_AGENT_NAME=star-lead",
-			"ADA_MASTER=master",
-			"omp",
-		]);
+		expect(gnome?.args.slice(0, 4)).toEqual(["--working-directory=/work/star", "--", "sh", "-c"]);
+		expect(gnome?.args[4]).toContain("'omp'");
 	});
 });
 

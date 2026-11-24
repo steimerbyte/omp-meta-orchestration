@@ -65,7 +65,7 @@ function shellQuote(value: string): string {
 
 function shellLine(request: LaunchRequest, env: string[], args: string[]): string {
 	const command = ["env", ...env, "omp", ...args].map(shellQuote).join(" ");
-	return `cd ${shellQuote(request.cwd)} && exec ${command}`;
+	return `cd ${shellQuote(request.cwd)} && ${command}; exec sh`;
 }
 
 /**
@@ -80,7 +80,7 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 		specs.push({
 			method: "wezterm-cli",
 			command: "wezterm",
-			args: ["cli", "spawn", "--new-window", "--cwd", request.cwd, "--", "env", ...env, "omp", ...args],
+			args: ["cli", "spawn", "--new-window", "--cwd", request.cwd, "--", "sh", "-c", shellLine(request, env, args)],
 			capture: true,
 		});
 	}
@@ -88,7 +88,7 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 		specs.push({
 			method: "wezterm-start",
 			command: "setsid",
-			args: ["-f", "wezterm", "start", "--cwd", request.cwd, "--", "env", ...env, "omp", ...args],
+			args: ["-f", "wezterm", "start", "--cwd", request.cwd, "--", "sh", "-c", shellLine(request, env, args)],
 			capture: false,
 		});
 	}
@@ -104,7 +104,7 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 		specs.push({
 			method: "gnome-terminal",
 			command: "gnome-terminal",
-			args: [`--working-directory=${request.cwd}`, "--", "env", ...env, "omp", ...args],
+			args: [`--working-directory=${request.cwd}`, "--", "sh", "-c", shellLine(request, env, args)],
 			capture: false,
 		});
 	}
@@ -239,4 +239,65 @@ export async function closeLead(
 	}
 	if (actions.length === 0) throw new Error("nothing to close: no pane id and no pid on record");
 	return actions.join(", ");
+}
+
+/** The pane runs this: OMP, then `sh` keeps the pane open for a later restart. */
+export function restartCommand(request: LaunchRequest): string {
+	const env = launchEnv(request);
+	const args = ompArgs(request);
+	return `${["env", ...env, "omp", ...args].map(shellQuote).join(" ")}\r`;
+}
+
+export interface RestartOutcome {
+	method: string;
+	paneId?: string;
+	how: string;
+}
+
+/**
+ * Re-run OMP inside the existing pane when WezTerm can accept input; otherwise
+ * close the old process and open a fresh terminal (OS-default fallbacks).
+ */
+export async function restartLead(
+	target: { paneId?: string; pid?: number },
+	request: LaunchRequest,
+	terminals: Terminals = detectTerminals(),
+): Promise<RestartOutcome> {
+	if (target.paneId && terminals.wezterm) {
+		// The pane's foreground is omp, not the shell: quit omp first, then the
+		// `exec sh` tail takes over and runs the restart command.
+		const stop = await runSpec({
+			method: "wezterm-cli",
+			command: "wezterm",
+			args: ["cli", "send-text", "--pane-id", target.paneId, "--no-paste", "/exit\r"],
+			capture: true,
+		});
+		if (stop.ok) {
+			let gone = !target.pid;
+			if (target.pid) {
+				const deadline = Date.now() + 10_000;
+				while (Date.now() < deadline) {
+					try {
+						process.kill(target.pid, 0);
+					} catch {
+						gone = true;
+						break;
+					}
+					await new Promise(resolve => setTimeout(resolve, 100));
+				}
+			}
+			if (gone) {
+				const start = await runSpec({
+					method: "wezterm-cli",
+					command: "wezterm",
+					args: ["cli", "send-text", "--pane-id", target.paneId, "--no-paste", restartCommand(request)],
+					capture: true,
+				});
+				if (start.ok) return { method: "wezterm-cli", paneId: target.paneId, how: `restarted pane ${target.paneId}` };
+			}
+		}
+	}
+	const how = await closeLead({ paneId: target.paneId, pid: target.pid }, terminals);
+	const outcome = await spawnLead(request, terminals);
+	return { ...outcome, how: `${how}; ${outcome.method}` };
 }
