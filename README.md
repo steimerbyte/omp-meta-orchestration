@@ -33,6 +33,10 @@ Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakte
 | `close` | `target` | Pane per `wezterm cli kill-pane`, danach `SIGTERM` per PID (omp kann die Pane überleben); Register wird als beendet markiert |
 | `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten: `/exit` per `send-text`, warten auf das PID-Ende, dann `omp --resume <sessionFile>` in die Shell; ohne Pane-ID Fallback `close` + neues Fenster |
 | `resume` | `name`, `cwd?` | Startet den Lead in neuem Fenster mit `omp --resume <sessionFile>` und sendet den Continuation-Prompt; `cwd` default: gespeichertes `cwd` |
+| `status` | `target?` | Health je Lead: Status, Heartbeat-Alter, Inbox-Größe, Session-Größe, letzte Zeile, Warnungen (stale, dead, volle Inbox) |
+| `interrupt` | `target` | Bricht den laufenden Turn ab: Bus-Nachricht `kind:"interrupt"`, die Lead-Extension ruft `ctx.abort()`; Session bleibt |
+| `tail` | `target`, `lines?`, `source?` (`session`\|`pane`) | Letzte Session-Events als `role: text` oder den sichtbaren Pane-Text per `wezterm cli get-text` |
+| `pause`/`unpause` | `target` | Hält die Bus-Zustellung an bzw. gibt sie frei; Nachrichten bleiben in der Inbox |
 
 ## Beispiele
 
@@ -90,9 +94,9 @@ Namenskollision: Ist der Wunschname von einem anderen lebenden Prozess belegt, r
 ## Guards
 
 - Subagent (`ctx.agent.kind !== "main"`): jede Aktion wird mit Fehler abgelehnt.
-- Lead (erkennbar an gesetzter `ADA_ROLE`): darf `list`, `send`, `wait`, `read`; nicht `spawn`, `close`, `restart`, `resume`.
+- Lead (erkennbar an gesetzter `ADA_ROLE`): darf `list`, `send`, `wait`, `read`, `status`, `tail`; nicht `spawn`, `close`, `restart`, `interrupt`, `pause`, `unpause`, `resume`.
 - `to:"all"` darf nur der Master; Leads senden direkt an einen Empfänger.
-- `close`/`restart` auf die aufrufende Session ist gesperrt.
+- Kontroll-Aktionen (`close`, `restart`, `interrupt`, `pause`, `unpause`) auf die aufrufende Session sind gesperrt.
 
 ## Tests
 

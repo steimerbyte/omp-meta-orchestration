@@ -301,3 +301,19 @@ export async function restartLead(
 	const outcome = await spawnLead(request, terminals);
 	return { ...outcome, how: `${how}; ${outcome.method}` };
 }
+
+export function paneTextArgs(paneId: string, lines: number): string[] {
+	return ["cli", "get-text", "--pane-id", paneId, "--start-line", `-${Math.max(1, lines)}`];
+}
+
+/** Visible pane text for dialogs that never reach the session JSONL. */
+export async function paneText(
+	paneId: string,
+	lines: number,
+	terminals: Terminals = detectTerminals(),
+): Promise<string> {
+	if (!terminals.wezterm) throw new Error("pane text needs wezterm");
+	const result = await runSpec({ method: "wezterm-cli", command: "wezterm", args: paneTextArgs(paneId, lines), capture: true });
+	if (!result.ok) throw new Error(`could not read pane ${paneId}: ${result.error ?? "failed"}`);
+	return result.stdout.trimEnd();
+}

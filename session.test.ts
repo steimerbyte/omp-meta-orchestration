@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { capLine, lastAssistantLine, lastAssistantText, tailLines } from "./session";
+import { capLine, lastAssistantLine, lastAssistantText, sessionTail, tailLines } from "./session";
 
 function line(value: unknown): string {
 	return JSON.stringify(value);
@@ -60,6 +60,14 @@ describe("live messages", () => {
 		];
 		expect(lastAssistantLine(messages)).toBe("shipped TERMOK");
 		expect(lastAssistantLine("nope")).toBeUndefined();
+	});
+});
+
+describe("sessionTail", () => {
+	test("last messages with roles", () => {
+		expect(sessionTail(sessionJsonl, 3)).toBe(
+			"user: do it\nassistant: first line second line\ntoolResult: noise",
+		);
 	});
 });
 

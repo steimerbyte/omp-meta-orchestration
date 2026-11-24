@@ -5,7 +5,9 @@ import { join } from "node:path";
 import {
 	agentStatus,
 	claimName,
+	clearPaused,
 	inboxDir,
+	isPaused,
 	listEntries,
 	matchesFrom,
 	messageCount,
@@ -15,6 +17,7 @@ import {
 	readJson,
 	removeMessage,
 	resolveEntry,
+	setPaused,
 	waitForMessage,
 	waitForRegistration,
 	writeEntry,
@@ -111,6 +114,21 @@ describe("inbox", () => {
 		await removeMessage(bus, "lead", pending.find(message => message.body === "one")!.file);
 		expect((await pendingMessages(bus, "lead")).map(message => message.id)).toEqual([second.id]);
 		expect(await readdir(inboxDir(bus, "lead"))).toHaveLength(1);
+	});
+
+	test("interrupt kind round trips", async () => {
+		const bus = await newBus();
+		await postMessage(bus, { from: "master", to: "lead", body: "stop", kind: "interrupt" });
+		expect((await pendingMessages(bus, "lead"))[0]?.kind).toBe("interrupt");
+	});
+
+	test("pause flag round trip", async () => {
+		const bus = await newBus();
+		expect(await isPaused(bus, "lead")).toBe(false);
+		await setPaused(bus, "lead", "master");
+		expect(await isPaused(bus, "lead")).toBe(true);
+		await clearPaused(bus, "lead");
+		expect(await isPaused(bus, "lead")).toBe(false);
 	});
 
 	test("missing inbox reads as empty", async () => {

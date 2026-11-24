@@ -33,7 +33,7 @@ export interface BusMessage {
 	body: string;
 	ts: number;
 	broadcast?: boolean;
-	kind?: "done";
+	kind?: "done" | "interrupt";
 }
 
 export interface PendingMessage extends BusMessage {
@@ -146,7 +146,7 @@ export async function listEntries(bus: string): Promise<AgentEntry[]> {
 
 export async function postMessage(
 	bus: string,
-	input: { from: string; to: string; body: string; broadcast?: boolean; kind?: "done" },
+	input: { from: string; to: string; body: string; broadcast?: boolean; kind?: "done" | "interrupt" },
 ): Promise<BusMessage> {
 	const message: BusMessage = {
 		id: newId(),
@@ -188,6 +188,23 @@ export async function messageCount(bus: string, name: string): Promise<number> {
 	} catch {
 		return 0;
 	}
+}
+
+export function pausedFile(bus: string, name: string): string {
+	return join(bus, "paused", `${name}.json`);
+}
+
+/** Pause delivery: the lead's poller leaves messages in the inbox until unpaused. */
+export async function setPaused(bus: string, name: string, by: string): Promise<void> {
+	await writeJsonAtomic(pausedFile(bus, name), { pausedAt: Date.now(), by });
+}
+
+export async function clearPaused(bus: string, name: string): Promise<void> {
+	await rm(pausedFile(bus, name), { force: true });
+}
+
+export async function isPaused(bus: string, name: string): Promise<boolean> {
+	return Boolean(await readJson<{ pausedAt: number }>(pausedFile(bus, name)));
 }
 
 export function matchesFrom(message: BusMessage, from: string): boolean {

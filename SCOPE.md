@@ -6,7 +6,7 @@ Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtba
 
 - Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (bevorzugt WezTerm) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
 - Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
-- Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`.
+- Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`, `status`, `interrupt`, `tail`, `pause`, `unpause`.
 
 Ein Lead hat ein eigenes Kontextfenster, eine eigene Session-Datei und ein eigenes Terminal. Worker bleiben `task`-Subagenten des Leads.
 
@@ -67,6 +67,10 @@ Der Präfix sitzt am Tool-Namen, nicht an jeder Aktion; die Aktionen bleiben kur
 | `close` | `target` | Pane killen, Prozess beenden, Register schließen |
 | `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten (`/exit` + `--resume`), Pane bleibt; Fallback `close` + neues Fenster |
 | `resume` | `name`, `cwd?` | Lead aus seiner Session-Datei in neuem Fenster starten |
+| `status` | `target?` | Health: Status, Heartbeat-Alter, Inbox, Session-Größe, letzte Zeile, Warnungen |
+| `interrupt` | `target` | Bus-Nachricht `kind:"interrupt"`; die Lead-Extension ruft `ctx.abort()` |
+| `tail` | `target`, `lines?`, `source?` | Session-Events (`role: text`) oder Pane-Text |
+| `pause`/`unpause` | `target` | Zustellung anhalten/freigeben (Flag `paused/<name>.json`) |
 
 - `target`/`from`/`to`: exakter Name, sonst eindeutiges Präfix; bei Mehrdeutigkeit Kandidatenliste.
 - `spawn wait:"hello"` wartet auf die Registrierung des Leads, `wait:"turn"` zusätzlich auf seinen ersten Turn.

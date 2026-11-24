@@ -11,6 +11,7 @@ import {
 	lastNumericLine,
 	launchEnv,
 	ompArgs,
+	paneTextArgs,
 	restartCommand,
 } from "./terminal";
 
@@ -115,6 +116,10 @@ describe("helpers", () => {
 	test("closeLead on a dead pid is idempotent", async () => {
 		const none: Terminals = { wezterm: false, setsid: false, xdgTerminalExec: false, gnomeTerminal: false };
 		expect(await closeLead({ pid: 999_999 }, none)).toBe("pid 999999 already gone");
+	});
+
+	test("paneTextArgs reads the tail with get-text", () => {
+		expect(paneTextArgs("68", 20)).toEqual(["cli", "get-text", "--pane-id", "68", "--start-line", "-20"]);
 	});
 
 	test("hasCommand walks PATH", async () => {

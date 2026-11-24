@@ -15,20 +15,37 @@ import {
 	busDir,
 	claimName,
 	listEntries,
+	clearPaused,
 	messageCount,
 	pendingMessages,
+	isPaused,
 	postMessage,
 	readEntry,
 	removeMessage,
 	resolveEntry,
+	setPaused,
 	waitForMessage,
 	waitForRegistration,
 	writeEntry,
 } from "./bus";
-import { capLine, lastAssistantLine, readSessionText, tailLines } from "./session";
-import { closeLead, detectTerminals, restartLead, spawnLead } from "./terminal";
+import { capLine, lastAssistantLine, readSessionTail, readSessionText, tailLines } from "./session";
+import { closeLead, detectTerminals, paneText, restartLead, spawnLead } from "./terminal";
 
-const ACTIONS = ["list", "spawn", "send", "wait", "read", "close", "restart", "resume"] as const;
+const ACTIONS = [
+	"list",
+	"spawn",
+	"send",
+	"wait",
+	"read",
+	"close",
+	"restart",
+	"resume",
+	"status",
+	"interrupt",
+	"tail",
+	"pause",
+	"unpause",
+] as const;
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const DEFAULT_WAIT_MS = 60_000;
@@ -48,6 +65,11 @@ const ACTION_GLYPHS: Record<string, string> = {
 	close: "\u{F00D}",
 	restart: "\u{F01E}",
 	resume: "\u{F021}",
+	status: "\u{F201}",
+	interrupt: "\u{F04D}",
+	tail: "\u{F0CA}",
+	pause: "\u{F04C}",
+	unpause: "\u{F04B}",
 };
 
 const ROLE_GLYPHS: Record<string, string> = {
@@ -74,7 +96,7 @@ export function checkTool(
 ): string | undefined {
 	if (agentKind !== "main") return "meta_orchestration is main-session only; subagents cannot orchestrate leads";
 	if (!options.isLead) return undefined;
-	if (action === "spawn" || action === "resume" || action === "close" || action === "restart") return `a lead cannot ${action} other agents`;
+	if (["spawn", "resume", "close", "restart", "interrupt", "pause", "unpause"].includes(action)) return `a lead cannot ${action} other agents`;
 	if (action === "send" && options.to === "all") return "only the master can broadcast to all";
 	return undefined;
 }
@@ -87,6 +109,8 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 	let heartbeat: NodeJS.Timeout | undefined;
 	let poller: NodeJS.Timeout | undefined;
 	let polling = false;
+	// The lead-side poller aborts a running turn with this context.
+	let uiCtx: { abort(): void } | undefined;
 	// A blocking `wait` pauses the poller so the same message is not delivered twice.
 	let waiting = 0;
 
@@ -137,7 +161,13 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		if (polling || waiting > 0) return;
 		polling = true;
 		try {
+			if (await isPaused(me.bus, me.name)) return;
 			for (const message of await pendingMessages(me.bus, me.name)) {
+				if (message.kind === "interrupt") {
+					await removeMessage(me.bus, me.name, message.file);
+					uiCtx?.abort();
+					continue;
+				}
 				pi.sendMessage(
 					{ customType: "meta_orchestration", content: `\u{F0E0} ${message.from} → ${me.name}: ${message.body}`, display: true },
 					{ triggerTurn: true, deliverAs: "nextTurn" },
@@ -166,6 +196,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.agent.kind !== "main") return;
+		uiCtx = ctx;
 		try {
 			const me = await ensureSelf(ctx);
 			if (ctx.hasUI) {
@@ -235,8 +266,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		text: z.string().optional().describe("send: message body"),
 		from: z.string().optional().describe("wait: only messages from this sender or prefix"),
 		timeoutMs: z.number().optional().describe("wait: timeout, default 60000"),
-		target: z.string().optional().describe("read/close/restart: agent name or unique prefix"),
-		lines: z.number().optional().describe("read: trailing lines of the last assistant message, default 40"),
+		target: z.string().optional().describe("read/close/restart/status/interrupt/tail/pause/unpause: agent name or unique prefix"),
+		lines: z.number().optional().describe("read/tail: trailing lines, default 40"),
+		source: z.enum(["session", "pane"]).optional().describe("tail: session JSONL (default) or the visible terminal pane"),
 	});
 
 	// The schema type must be passed explicitly: registerTool loses it to `unknown`
@@ -245,7 +277,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		name: "meta_orchestration",
 		label: "Meta-Orchestration",
 		description:
-			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, restart, resume. Leads have their own context, session file and terminal. This is not for task subagents.",
+			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause. Leads have their own context, session file and terminal. This is not for task subagents.",
 		approval: "exec",
 		loadMode: "essential",
 		parameters,
@@ -457,6 +489,81 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 						{ name: entry.name, cwd, method: outcome.method, paneId: outcome.paneId ?? null, sessionFile: entry.sessionFile },
 						parts.join(", "),
 					);
+				}
+
+				case "status": {
+					const entries = await listEntries(me.bus);
+					const targets = params.target
+						? [mustResolve(entries, params.target).entry]
+						: entries.filter(entry => entry.name !== me.name);
+					const rows = [];
+					for (const entry of targets) {
+						const inbox = await messageCount(me.bus, entry.name);
+						let sessionBytes: number | null = null;
+						let lastLine: string | null = null;
+						if (entry.sessionFile) {
+							try {
+								sessionBytes = (await stat(entry.sessionFile)).size;
+							} catch {}
+							const text = await readSessionText(entry.sessionFile);
+							if (text) lastLine = capLine(text, 100);
+						}
+						const heartbeatAgeMs = Date.now() - entry.heartbeat;
+						const warnings: string[] = [];
+						const status = agentStatus(entry);
+						if (status !== "alive") warnings.push(status);
+						if (heartbeatAgeMs > HEARTBEAT_MS * 3) warnings.push(`${Math.round(heartbeatAgeMs / 1000)}s stale`);
+						if (inbox > 0) warnings.push(`inbox ${inbox}`);
+						rows.push({
+							name: entry.name,
+							role: entry.role,
+							status,
+							pid: entry.pid,
+							paneId: entry.paneId ?? null,
+							heartbeatAgeMs,
+							inbox,
+							sessionBytes,
+							lastLine,
+							warnings,
+						});
+					}
+					const lines = rows.map(
+						row =>
+							`${row.warnings.length ? "\u{F071}" : "\u{F00C}"} ${row.name} [${row.status}] hb ${Math.round(row.heartbeatAgeMs / 1000)}s inbox ${row.inbox}${row.sessionBytes !== null ? ` ${Math.round(row.sessionBytes / 1024)}K` : ""}${row.lastLine ? ` — ${row.lastLine}` : ""}`,
+					);
+					return render({ leads: rows }, lines.join("\n") || "no leads");
+				}
+
+				case "interrupt": {
+					const entry = mustResolve(await listEntries(me.bus), need(params.target, "interrupt needs a target"));
+					if (entry.name === me.name) throw new Error("refusing to interrupt the calling session");
+					if (agentStatus(entry) !== "alive") throw new Error(`agent "${entry.name}" is ${agentStatus(entry)}`);
+					await postMessage(me.bus, { from: me.name, to: entry.name, body: `interrupt from ${me.name}`, kind: "interrupt" });
+					return render({ target: entry.name, kind: "interrupt" }, `\u{F04D} interrupt → ${entry.name}`);
+				}
+
+				case "tail": {
+					const entry = mustResolve(await listEntries(me.bus), need(params.target, "tail needs a target"));
+					const lines = Math.min(Math.max(params.lines ?? DEFAULT_READ_LINES, 1), 200);
+					if (params.source === "pane") {
+						if (!entry.paneId) throw new Error(`no pane id for "${entry.name}"`);
+						const text = await paneText(entry.paneId, lines);
+						return render({ target: entry.name, source: "pane", lines }, `\u{F0CA} ${entry.name} (pane)\n${text}`);
+					}
+					if (!entry.sessionFile) throw new Error(`no session file for "${entry.name}"`);
+					const text = await readSessionTail(entry.sessionFile, lines);
+					if (!text) return render({ target: entry.name, source: "session", lines, text: "" }, `\u{F016} no messages in ${entry.sessionFile}`);
+					return render({ target: entry.name, source: "session", lines, text }, `\u{F0CA} ${entry.name} (session)\n${text}`);
+				}
+
+				case "pause":
+				case "unpause": {
+					const entry = mustResolve(await listEntries(me.bus), need(params.target, `${params.action} needs a target`));
+					if (entry.name === me.name) throw new Error(`refusing to ${params.action} the calling session`);
+					if (params.action === "pause") await setPaused(me.bus, entry.name, me.name);
+					else await clearPaused(me.bus, entry.name);
+					const paused = params.action === "pause";
+					return render({ target: entry.name, paused }, `\u{F04C} ${paused ? "paused" : "resumed"} ${entry.name}`);
 				}
 
 				default:

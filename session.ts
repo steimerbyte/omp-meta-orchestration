@@ -72,3 +72,51 @@ export async function readSessionText(sessionFile: string): Promise<string | und
 	}
 	return lastAssistantText(jsonl);
 }
+
+function messageText(message: unknown): string | undefined {
+	if (!message || typeof message !== "object" || !("content" in message)) return undefined;
+	const content = message.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return undefined;
+	const parts: string[] = [];
+	for (const part of content) {
+		if (!part || typeof part !== "object") continue;
+		if (!("type" in part) || part.type !== "text") continue;
+		if (!("text" in part) || typeof part.text !== "string") continue;
+		parts.push(part.text);
+	}
+	return parts.length ? parts.join("\n") : undefined;
+}
+
+/** Last `limit` user/assistant messages as role:text lines. */
+export function sessionTail(jsonl: string, limit: number): string {
+	const lines: string[] = [];
+	for (const raw of jsonl.split("\n")) {
+		const line = raw.trim();
+		if (!line.startsWith("{")) continue;
+		let entry: unknown;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (!entry || typeof entry !== "object" || !("type" in entry) || entry.type !== "message") continue;
+		if (!("message" in entry)) continue;
+		const message = entry.message;
+		if (!message || typeof message !== "object" || !("role" in message)) continue;
+		const text = messageText(message);
+		if (!text) continue;
+		lines.push(`${String(message.role)}: ${capLine(text, 160)}`);
+	}
+	return lines.slice(-Math.max(1, limit)).join("\n");
+}
+
+export async function readSessionTail(sessionFile: string, limit: number): Promise<string | undefined> {
+	let jsonl: string;
+	try {
+		jsonl = await readFile(sessionFile, "utf8");
+	} catch {
+		return undefined;
+	}
+	return sessionTail(jsonl, limit);
+}

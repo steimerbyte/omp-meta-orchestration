@@ -13,6 +13,10 @@ import {
 	agentsDir,
 	agentStatus,
 	busDir,
+	clearPaused,
+	isPaused,
+	messageCount,
+	setPaused,
 	inboxDir,
 	listEntries,
 	postMessage,
@@ -20,8 +24,8 @@ import {
 	waitForMessage,
 	waitForRegistration,
 } from "./bus";
-import { readSessionText, tailLines } from "./session";
-import { closeLead, restartLead, spawnLead } from "./terminal";
+import { readSessionTail, readSessionText, tailLines } from "./session";
+import { closeLead, paneText, restartLead, spawnLead } from "./terminal";
 
 const bus = busDir();
 const name = `e2e-lead-${process.pid}`;
@@ -78,6 +82,22 @@ try {
 	if (!text?.includes("TERMOK")) throw new Error(`session JSONL has no TERMOK; got: ${text ?? "(none)"}`);
 	log("read: last assistant text from the session JSONL:");
 	for (const line of tailLines(text, 3).split("\n")) log(`  | ${line}`);
+
+	// status inputs: pause flag, interrupt round trip, session tail, pane text
+	await setPaused(bus, name, master);
+	if (!(await isPaused(bus, name))) throw new Error("pause flag was not set");
+	await clearPaused(bus, name);
+	const tail = await readSessionTail(entry.sessionFile ?? "", 5);
+	if (!tail?.includes("TERMOK")) throw new Error(`tail has no TERMOK: ${tail ?? "(none)"}`);
+	const pane = await paneText(entry.paneId ?? "", 10);
+	if (!pane) throw new Error("pane text is empty");
+	await postMessage(bus, { from: master, to: name, body: "interrupt", kind: "interrupt" });
+	const interruptDeadline = Date.now() + 10_000;
+	while ((await messageCount(bus, name)) > 0) {
+		if (Date.now() >= interruptDeadline) throw new Error("interrupt was not consumed");
+		await Bun.sleep(100);
+	}
+	log(`status: pause flag ok, tail ${tail.split("\n").length} lines, pane ${pane.split("\n").length} lines, interrupt consumed`);
 
 	// restart in-place: same pane, new omp process (the session file must exist now)
 	const restartedAt = Date.now();
