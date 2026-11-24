@@ -201,7 +201,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 			const me = await ensureSelf(ctx);
 			if (ctx.hasUI) {
 				const label = me.role === "master" ? "master" : `lead: ${me.name}`;
-				ctx.ui.setStatus("role", `${ROLE_GLYPHS[me.role] ?? ""} ${label}`);
+				ctx.ui.setStatus("meta-role", `${ROLE_GLYPHS[me.role] ?? ""} ${label}`);
 			}
 			startHeartbeat(me);
 			startPoller(me);
