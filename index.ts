@@ -73,7 +73,7 @@ const ACTION_GLYPHS: Record<string, string> = {
 };
 
 const ROLE_GLYPHS: Record<string, string> = {
-	master: "\u{F521}", // crown
+	master: "♛", // U+265B, safe in every font
 	lead: "\u{F0C0}", // users
 };
 
