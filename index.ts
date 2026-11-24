@@ -162,6 +162,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		if (ctx.agent.kind !== "main") return;
 		try {
 			const me = await ensureSelf(ctx);
+			if (ctx.hasUI) ctx.ui.setStatus("meta-role", me.role === "master" ? "master" : `lead: ${me.name}`);
 			startHeartbeat(me);
 			startPoller(me);
 		} catch (error) {
