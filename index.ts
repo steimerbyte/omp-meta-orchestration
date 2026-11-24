@@ -49,6 +49,11 @@ const ACTION_GLYPHS: Record<string, string> = {
 	resume: "\u{F021}",
 };
 
+const ROLE_GLYPHS: Record<string, string> = {
+	master: "\u{F521}", // crown
+	lead: "\u{F024}", // flag
+};
+
 const render = (details: unknown, text: string) => ({ content: [{ type: "text" as const, text }], details });
 
 interface Self {
@@ -162,7 +167,10 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		if (ctx.agent.kind !== "main") return;
 		try {
 			const me = await ensureSelf(ctx);
-			if (ctx.hasUI) ctx.ui.setStatus("meta-role", me.role === "master" ? "master" : `lead: ${me.name}`);
+			if (ctx.hasUI) {
+				const label = me.role === "master" ? "master" : `lead: ${me.name}`;
+				ctx.ui.setStatus("meta-role", `${ROLE_GLYPHS[me.role] ?? ""} ${label}`);
+			}
 			startHeartbeat(me);
 			startPoller(me);
 		} catch (error) {
