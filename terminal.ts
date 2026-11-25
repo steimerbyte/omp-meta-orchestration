@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 
 export type TerminalMethod = "kitty" | "wezterm-cli" | "wezterm-start" | "xdg-terminal-exec" | "gnome-terminal";
 
@@ -74,8 +74,18 @@ function shellQuote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Absolute path of this OMP binary. The terminal server's PATH may lack
+ * ~/.local/bin, so a bare `omp` in the lead's window is not reliable. A
+ * bun-run E2E reports bun as execPath and falls back to PATH.
+ */
+export function ompCommand(env: NodeJS.ProcessEnv = process.env, execPath: string = process.execPath): string {
+	if (basename(execPath) === "omp") return execPath;
+	return findCommand("omp", env) ?? "omp";
+}
+
 function shellLine(request: LaunchRequest, env: string[], args: string[]): string {
-	const command = ["env", ...env, "omp", ...args].map(shellQuote).join(" ");
+	const command = ["env", ...env, ompCommand(), ...args].map(shellQuote).join(" ");
 	return `cd ${shellQuote(request.cwd)} && ${command}; exec sh`;
 }
 
@@ -169,17 +179,22 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 	return specs;
 }
 
-export function hasCommand(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function findCommand(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
 	for (const dir of (env.PATH ?? "").split(delimiter)) {
 		if (!dir) continue;
+		const candidate = join(dir, name);
 		try {
-			accessSync(join(dir, name), constants.X_OK);
-			return true;
+			accessSync(candidate, constants.X_OK);
+			return candidate;
 		} catch {
 			// not in this PATH entry
 		}
 	}
-	return false;
+	return undefined;
+}
+
+export function hasCommand(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	return findCommand(name, env) !== undefined;
 }
 
 export function detectTerminals(env: NodeJS.ProcessEnv = process.env): Terminals {
@@ -333,7 +348,7 @@ export function restartCommand(request: LaunchRequest, paneKind?: PaneKind): str
 	const env = launchEnv(request);
 	if (paneKind) env.push(`ADA_PANE_KIND=${paneKind}`);
 	const args = ompArgs(request);
-	return `${["env", ...env, "omp", ...args].map(shellQuote).join(" ")}\r`;
+	return `${["env", ...env, ompCommand(), ...args].map(shellQuote).join(" ")}\r`;
 }
 
 export interface RestartOutcome {

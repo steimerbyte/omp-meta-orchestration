@@ -12,6 +12,7 @@ import {
 	lastNumericLine,
 	launchEnv,
 	ompArgs,
+	ompCommand,
 	paneKindOf,
 	restartCommand,
 } from "./terminal";
@@ -36,7 +37,7 @@ describe("launch specs", () => {
 		expect(line).toContain("'ADA_AGENT_NAME=star-lead'");
 		expect(line).toContain("'ADA_MASTER=master'");
 		expect(line).toContain("'ADA_PANE_KIND=kitty'");
-		expect(line).toContain("'omp' '--model' 'openai/gpt-5.2'");
+		expect(line).toContain(`'${ompCommand()}' '--model' 'openai/gpt-5.2'`);
 		expect(line.endsWith("; exec sh")).toBe(true);
 		expect(second?.method).toBe("wezterm-cli");
 	});
@@ -85,7 +86,7 @@ describe("launch specs", () => {
 
 	test("restart command re-runs omp, keeps the pane kind and submits", () => {
 		const line = restartCommand({ ...request, sessionFile: "/s/session.jsonl" }, "kitty");
-		expect(line).toContain("'omp' '--resume' '/s/session.jsonl'");
+		expect(line).toContain(`'${ompCommand()}' '--resume' '/s/session.jsonl'`);
 		expect(line).toContain("'ADA_PANE_KIND=kitty'");
 		expect(line.endsWith("\r")).toBe(true);
 	});
@@ -110,13 +111,13 @@ describe("launch specs", () => {
 		expect(line).toContain("'KITTY_WINDOW_ID='");
 		expect(line).toContain("'WEZTERM_PANE='");
 		expect(line).not.toContain("ADA_PANE_KIND");
-		expect(line).toContain("'omp'");
+		expect(line).toContain(`'${ompCommand()}'`);
 	});
 
 	test("gnome-terminal uses --working-directory", () => {
 		const gnome = buildLaunchSpecs(request, all).find(spec => spec.method === "gnome-terminal");
 		expect(gnome?.args.slice(0, 4)).toEqual(["--working-directory=/work/star", "--", "sh", "-c"]);
-		expect(gnome?.args[4]).toContain("'omp'");
+		expect(gnome?.args[4]).toContain(`'${ompCommand()}'`);
 	});
 
 	test("pane kind maps spawn methods to control backends", () => {
@@ -145,6 +146,22 @@ describe("helpers", () => {
 			await chmod(join(dir, "kitty"), 0o755);
 			expect(detectTerminals({ PATH: dir }).kitty).toBe(false);
 			expect(detectTerminals({ PATH: dir, KITTY_LISTEN_ON: "unix:/run/kitty-1" }).kitty).toBe(true);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("ompCommand prefers this binary over the terminal PATH", () => {
+		expect(ompCommand({ PATH: "/nonexistent" }, "/home/u/.local/bin/omp")).toBe("/home/u/.local/bin/omp");
+		expect(ompCommand({ PATH: "/nonexistent" }, "/usr/bin/bun")).toBe("omp");
+	});
+
+	test("ompCommand falls back to a PATH lookup", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "meta-term-"));
+		try {
+			await writeFile(join(dir, "omp"), "#!/bin/sh\n");
+			await chmod(join(dir, "omp"), 0o755);
+			expect(ompCommand({ PATH: dir }, "/usr/bin/bun")).toBe(join(dir, "omp"));
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
