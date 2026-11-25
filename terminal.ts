@@ -1,12 +1,15 @@
-// Terminal adapter. First hit wins: wezterm mux pane, wezterm new GUI,
-// xdg-terminal-exec, gnome-terminal. Each spec is a plain argv array so the
-// fallback chain is unit-testable without opening a window.
+// Terminal adapter. First hit wins: kitty remote control, wezterm mux pane,
+// wezterm new GUI, xdg-terminal-exec, gnome-terminal. Each spec is a plain argv
+// array so the fallback chain is unit-testable without opening a window.
 
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
 
-export type TerminalMethod = "wezterm-cli" | "wezterm-start" | "xdg-terminal-exec" | "gnome-terminal";
+export type TerminalMethod = "kitty" | "wezterm-cli" | "wezterm-start" | "xdg-terminal-exec" | "gnome-terminal";
+
+/** Which terminal owns a recorded pane/window id; control commands differ. */
+export type PaneKind = "kitty" | "wezterm";
 
 export interface LaunchRequest {
 	name: string;
@@ -25,15 +28,23 @@ export interface LaunchSpec {
 	method: TerminalMethod;
 	command: string;
 	args: string[];
-	/** Whether stdout carries the pane id (wezterm cli spawn). */
+	/** Whether stdout carries the window/pane id. */
 	capture: boolean;
 }
 
 export interface Terminals {
+	kitty: boolean;
 	wezterm: boolean;
 	setsid: boolean;
 	xdgTerminalExec: boolean;
 	gnomeTerminal: boolean;
+}
+
+/** The backend a spawn method hands control of. */
+export function paneKindOf(method: TerminalMethod): PaneKind | undefined {
+	if (method === "kitty") return "kitty";
+	if (method === "wezterm-cli" || method === "wezterm-start") return "wezterm";
+	return undefined;
 }
 
 export function ompArgs(request: LaunchRequest): string[] {
@@ -48,8 +59,8 @@ export function ompArgs(request: LaunchRequest): string[] {
 export function launchEnv(request: LaunchRequest): string[] {
 	const role = request.role ?? "lead";
 	const env: string[] = [];
-	// The WezTerm server's env, not the master's, reaches the new pane; pin the
-	// bus root so profile-aware runs still meet in one register.
+	// The terminal server's env, not the master's, reaches the new window; pin
+	// the bus root so profile-aware runs still meet in one register.
 	if (request.agentDir) env.push(`PI_CODING_AGENT_DIR=${request.agentDir}`);
 	if (role === "master") {
 		env.push(`ADA_AGENT_NAME=${request.name}`);
@@ -69,18 +80,47 @@ function shellLine(request: LaunchRequest, env: string[], args: string[]): strin
 }
 
 /**
- * Ordered fallbacks. `wezterm cli spawn` needs the mux server; `wezterm start`
- * becomes the GUI itself, so it runs under `setsid -f` and the caller never waits.
+ * Ordered fallbacks: kitty first (the current default), then the wezterm mux,
+ * then OS defaults. A terminal that hands out a window/pane id also sets
+ * ADA_PANE_KIND, so the lead records which backend may control it later.
  */
 export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): LaunchSpec[] {
 	const args = ompArgs(request);
 	const env = launchEnv(request);
 	const specs: LaunchSpec[] = [];
+	if (terminals.kitty) {
+		specs.push({
+			method: "kitty",
+			command: "kitty",
+			args: [
+				"@",
+				"launch",
+				"--type=os-window",
+				"--cwd",
+				request.cwd,
+				"--",
+				"sh",
+				"-c",
+				shellLine(request, [...env, "ADA_PANE_KIND=kitty"], args),
+			],
+			capture: true,
+		});
+	}
 	if (terminals.wezterm) {
 		specs.push({
 			method: "wezterm-cli",
 			command: "wezterm",
-			args: ["cli", "spawn", "--new-window", "--cwd", request.cwd, "--", "sh", "-c", shellLine(request, env, args)],
+			args: [
+				"cli",
+				"spawn",
+				"--new-window",
+				"--cwd",
+				request.cwd,
+				"--",
+				"sh",
+				"-c",
+				shellLine(request, [...env, "ADA_PANE_KIND=wezterm"], args),
+			],
 			capture: true,
 		});
 	}
@@ -88,15 +128,28 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 		specs.push({
 			method: "wezterm-start",
 			command: "setsid",
-			args: ["-f", "wezterm", "start", "--cwd", request.cwd, "--", "sh", "-c", shellLine(request, env, args)],
+			args: [
+				"-f",
+				"wezterm",
+				"start",
+				"--cwd",
+				request.cwd,
+				"--",
+				"sh",
+				"-c",
+				shellLine(request, [...env, "ADA_PANE_KIND=wezterm"], args),
+			],
 			capture: false,
 		});
 	}
+	// OS-default terminals hand out no id: clear inherited terminal ids so the
+	// lead records no pane that this plugin could not control.
+	const plainLine = shellLine(request, [...env, "KITTY_WINDOW_ID=", "WEZTERM_PANE="], args);
 	if (terminals.xdgTerminalExec) {
 		specs.push({
 			method: "xdg-terminal-exec",
 			command: "xdg-terminal-exec",
-			args: ["sh", "-c", shellLine(request, env, args)],
+			args: ["sh", "-c", plainLine],
 			capture: false,
 		});
 	}
@@ -104,12 +157,14 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 		specs.push({
 			method: "gnome-terminal",
 			command: "gnome-terminal",
-			args: [`--working-directory=${request.cwd}`, "--", "sh", "-c", shellLine(request, env, args)],
+			args: [`--working-directory=${request.cwd}`, "--", "sh", "-c", plainLine],
 			capture: false,
 		});
 	}
 	if (specs.length === 0) {
-		throw new Error("no terminal available: install wezterm, xdg-terminal-exec or gnome-terminal");
+		throw new Error(
+			"no terminal available: kitty needs allow_remote_control + listen_on in kitty.conf; otherwise install wezterm, xdg-terminal-exec or gnome-terminal",
+		);
 	}
 	return specs;
 }
@@ -128,7 +183,10 @@ export function hasCommand(name: string, env: NodeJS.ProcessEnv = process.env): 
 }
 
 export function detectTerminals(env: NodeJS.ProcessEnv = process.env): Terminals {
+	// KITTY_LISTEN_ON exists only when the running kitty allows remote control;
+	// the binary alone cannot open and drive a lead window.
 	return {
+		kitty: Boolean(env.KITTY_LISTEN_ON) && hasCommand("kitty", env),
 		wezterm: hasCommand("wezterm", env),
 		setsid: hasCommand("setsid", env),
 		xdgTerminalExec: hasCommand("xdg-terminal-exec", env),
@@ -136,7 +194,7 @@ export function detectTerminals(env: NodeJS.ProcessEnv = process.env): Terminals
 	};
 }
 
-/** `wezterm cli spawn` prints the pane id last; warnings may precede it. */
+/** `kitty @ launch` and `wezterm cli spawn` print the id last; warnings may precede it. */
 export function lastNumericLine(stdout: string): string | undefined {
 	const lines = stdout
 		.split("\n")
@@ -212,20 +270,49 @@ export async function spawnLead(
 	throw new Error(`could not open a terminal: ${failures.join("; ")}`);
 }
 
-/** Kill the pane and signal the pid: omp may ignore SIGHUP and survive the pane. */
+/** Control commands for a recorded id, or undefined when that terminal is gone. */
+interface PaneControl {
+	method: TerminalMethod;
+	noun: string;
+	sendText(text: string): Promise<RunResult>;
+	close(): Promise<RunResult>;
+	text(lines: number): Promise<RunResult>;
+}
+
+function paneControl(kind: PaneKind, paneId: string, terminals: Terminals): PaneControl | undefined {
+	if (kind === "kitty" && terminals.kitty) {
+		const run = (args: string[]) => runSpec({ method: "kitty", command: "kitty", args, capture: true });
+		return {
+			method: "kitty",
+			noun: "window",
+			sendText: text => run(["@", "send-text", "--match", `id:${paneId}`, text]),
+			close: () => run(["@", "close-window", "--match", `id:${paneId}`]),
+			text: () => run(["@", "get-text", "--match", `id:${paneId}`, "--extent=all"]),
+		};
+	}
+	if (kind === "wezterm" && terminals.wezterm) {
+		const run = (args: string[]) => runSpec({ method: "wezterm-cli", command: "wezterm", args, capture: true });
+		return {
+			method: "wezterm-cli",
+			noun: "pane",
+			sendText: text => run(["cli", "send-text", "--pane-id", paneId, "--no-paste", text]),
+			close: () => run(["cli", "kill-pane", "--pane-id", paneId]),
+			text: lines => run(["cli", "get-text", "--pane-id", paneId, "--start-line", `-${Math.max(1, lines)}`]),
+		};
+	}
+	return undefined;
+}
+
+/** Kill the recorded pane/window and signal the pid: omp may survive either. */
 export async function closeLead(
-	target: { paneId?: string; pid?: number },
+	target: { paneId?: string; paneKind?: PaneKind; pid?: number },
 	terminals: Terminals = detectTerminals(),
 ): Promise<string> {
 	const actions: string[] = [];
-	if (target.paneId && terminals.wezterm) {
-		const result = await runSpec({
-			method: "wezterm-cli",
-			command: "wezterm",
-			args: ["cli", "kill-pane", "--pane-id", target.paneId],
-			capture: true,
-		});
-		if (result.ok) actions.push(`killed pane ${target.paneId}`);
+	const control = target.paneId && target.paneKind ? paneControl(target.paneKind, target.paneId, terminals) : undefined;
+	if (control && target.paneId) {
+		const result = await control.close();
+		if (result.ok) actions.push(`killed ${control.noun} ${target.paneId}`);
 	}
 	if (target.pid) {
 		try {
@@ -241,9 +328,10 @@ export async function closeLead(
 	return actions.join(", ");
 }
 
-/** The pane runs this: OMP, then `sh` keeps the pane open for a later restart. */
-export function restartCommand(request: LaunchRequest): string {
+/** The window runs this: OMP, then `sh` keeps the window open for a later restart. */
+export function restartCommand(request: LaunchRequest, paneKind?: PaneKind): string {
 	const env = launchEnv(request);
+	if (paneKind) env.push(`ADA_PANE_KIND=${paneKind}`);
 	const args = ompArgs(request);
 	return `${["env", ...env, "omp", ...args].map(shellQuote).join(" ")}\r`;
 }
@@ -255,23 +343,19 @@ export interface RestartOutcome {
 }
 
 /**
- * Re-run OMP inside the existing pane when WezTerm can accept input; otherwise
- * close the old process and open a fresh terminal (OS-default fallbacks).
+ * Re-run OMP inside the existing window when its terminal can accept input;
+ * otherwise close the old process and open a fresh terminal (OS defaults).
  */
 export async function restartLead(
-	target: { paneId?: string; pid?: number },
+	target: { paneId?: string; paneKind?: PaneKind; pid?: number },
 	request: LaunchRequest,
 	terminals: Terminals = detectTerminals(),
 ): Promise<RestartOutcome> {
-	if (target.paneId && terminals.wezterm) {
-		// The pane's foreground is omp, not the shell: quit omp first, then the
+	const control = target.paneId && target.paneKind ? paneControl(target.paneKind, target.paneId, terminals) : undefined;
+	if (control && target.paneId) {
+		// The window's foreground is omp, not the shell: quit omp first, then the
 		// `exec sh` tail takes over and runs the restart command.
-		const stop = await runSpec({
-			method: "wezterm-cli",
-			command: "wezterm",
-			args: ["cli", "send-text", "--pane-id", target.paneId, "--no-paste", "/exit\r"],
-			capture: true,
-		});
+		const stop = await control.sendText("/exit\r");
 		if (stop.ok) {
 			let gone = !target.pid;
 			if (target.pid) {
@@ -287,33 +371,26 @@ export async function restartLead(
 				}
 			}
 			if (gone) {
-				const start = await runSpec({
-					method: "wezterm-cli",
-					command: "wezterm",
-					args: ["cli", "send-text", "--pane-id", target.paneId, "--no-paste", restartCommand(request)],
-					capture: true,
-				});
-				if (start.ok) return { method: "wezterm-cli", paneId: target.paneId, how: `restarted pane ${target.paneId}` };
+				const start = await control.sendText(restartCommand(request, target.paneKind));
+				if (start.ok) return { method: control.method, paneId: target.paneId, how: `restarted ${control.noun} ${target.paneId}` };
 			}
 		}
 	}
-	const how = await closeLead({ paneId: target.paneId, pid: target.pid }, terminals);
+	const how = await closeLead({ paneId: target.paneId, paneKind: target.paneKind, pid: target.pid }, terminals);
 	const outcome = await spawnLead(request, terminals);
 	return { ...outcome, how: `${how}; ${outcome.method}` };
 }
 
-export function paneTextArgs(paneId: string, lines: number): string[] {
-	return ["cli", "get-text", "--pane-id", paneId, "--start-line", `-${Math.max(1, lines)}`];
-}
-
-/** Visible pane text for dialogs that never reach the session JSONL. */
+/** Visible window text for dialogs that never reach the session JSONL. */
 export async function paneText(
 	paneId: string,
+	paneKind: PaneKind,
 	lines: number,
 	terminals: Terminals = detectTerminals(),
 ): Promise<string> {
-	if (!terminals.wezterm) throw new Error("pane text needs wezterm");
-	const result = await runSpec({ method: "wezterm-cli", command: "wezterm", args: paneTextArgs(paneId, lines), capture: true });
-	if (!result.ok) throw new Error(`could not read pane ${paneId}: ${result.error ?? "failed"}`);
-	return result.stdout.trimEnd();
+	const control = paneControl(paneKind, paneId, terminals);
+	if (!control) throw new Error(`pane text needs ${paneKind} control`);
+	const result = await control.text(lines);
+	if (!result.ok) throw new Error(`could not read ${control.noun} ${paneId}: ${result.error ?? "failed"}`);
+	return result.stdout.trimEnd().split("\n").slice(-Math.max(1, lines)).join("\n");
 }

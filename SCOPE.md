@@ -4,7 +4,7 @@ Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtba
 
 ## 1. Ziel
 
-- Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (bevorzugt WezTerm) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
+- Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (Kitty bevorzugt, WezTerm als Fallback) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
 - Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
 - Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`, `status`, `interrupt`, `tail`, `pause`, `unpause`.
 
@@ -14,15 +14,15 @@ Ein Lead hat ein eigenes Kontextfenster, eine eigene Session-Datei und ein eigen
 
 - Ein RPC-Lead ist unsichtbar. Der Nutzer will ihn im Terminal sehen. Der komplette NDJSON-Wire-Client entfällt.
 - OMPs `IrcBus`/`AgentRegistry` sind **prozessglobal** ("the main session plus every subagent") — kein Cross-Process-Bus. Für Leads in verschiedenen Projekten und Prozessen braucht es einen Dateibus mit derselben Semantik.
-- `wezterm cli spawn --new-window` funktioniert aus dem OMP-Prozess: Pane-ID zurück, `~/.local/bin` im PATH des neuen Panes. Getestet: Pane 18.
+- `kitty @ launch --type=os-window` funktioniert aus dem OMP-Prozess, solange Kitty `allow_remote_control` + `listen_on` hat: Fenster-ID zurück. `wezterm cli spawn --new-window` bleibt als Fallback und liefert eine Pane-ID.
 - Interaktive TUI + Dateipostfach + `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` funktioniert: Nachricht im Postfach → Turn → Antwort `TERMOK`, 7,6 s inklusive 5 s Startzeit, Pane 19.
 
 ## 3. Architektur
 
 ```text
 Master (Meta-Session, Tool `meta_orchestration`)
-├── wezterm cli spawn --new-window -- omp …   → Lead A (Projekt A, TUI sichtbar)
-├── wezterm cli spawn --new-window -- omp …   → Lead B (Projekt B, TUI sichtbar)
+├── kitty @ launch --type=os-window -- omp …  → Lead A (Projekt A, TUI sichtbar)
+├── kitty @ launch --type=os-window -- omp …  → Lead B (Projekt B, TUI sichtbar)
 └── Dateibus  ~/.omp/agent/irc/
       agents/<name>.json     Register: role, project, cwd, pid, paneId, sessionFile, heartbeat
       inbox/<name>/*.json    Nachrichten: id, from, to, body, ts, broadcast?
@@ -38,16 +38,19 @@ Master (Meta-Session, Tool `meta_orchestration`)
 
 Reihenfolge, erster Treffer gewinnt:
 
-1. `wezterm cli spawn --new-window --cwd <cwd> -- sh -c 'cd <cwd> && env … omp …; exec sh'` → Pane-ID.
-2. `wezterm start --cwd <cwd> -- sh -c '…'` (neues GUI-Fenster, keine Pane-ID).
-3. `xdg-terminal-exec sh -c 'cd <cwd> && env … omp …; exec sh'` (XDG-Spec; auf diesem System nicht installiert).
-4. `gnome-terminal --working-directory=<cwd> -- sh -c '…'`.
+1. `kitty @ launch --type=os-window --cwd <cwd> -- sh -c 'cd <cwd> && env … omp …; exec sh'` → Fenster-ID (Default; braucht `allow_remote_control` + `listen_on`).
+2. `wezterm cli spawn --new-window --cwd <cwd> -- sh -c '…'` → Pane-ID.
+3. `setsid -f wezterm start --cwd <cwd> -- sh -c '…'` (neues GUI-Fenster, keine Pane-ID).
+4. `xdg-terminal-exec sh -c '…'` (XDG-Spec; auf diesem System nicht installiert).
+5. `gnome-terminal --working-directory=<cwd> -- sh -c '…'` (nicht installiert).
 
-`close`: `wezterm cli kill-pane --pane-id <id>`; ohne Pane-ID `kill <pid>`.
-`restart`: `send-text /exit` in die Pane, auf das PID-Ende warten, dann `send-text 'env … omp --resume <sessionFile>'`; ohne Pane-ID `close` + neues Fenster.
-`resume`: gleiches Fenster mit `omp --resume <sessionFile>`.
+Der Spawn setzt `ADA_PANE_KIND`; der Lead schreibt `paneId` + `paneKind` ins Register. `close`, `restart` und `tail --source pane` benutzen nur den passenden Backend — `kitty @ close-window/send-text/get-text` bzw. `wezterm cli kill-pane/send-text/get-text`. Fremde IDs werden nie angefasst, weil Kitty-Fenster- und WezTerm-Pane-IDs kollidieren können.
 
-Warum diese Reihenfolge: WezTerm ist die Präferenz und läuft; `xdg-terminal-exec` fehlt; `gnome-terminal` ist der vorhandene System-Fallback.
+`close`: passendes Fenster/Pane killen; ohne ID `kill <pid>`.
+`restart`: `send-text /exit`, auf das PID-Ende warten, dann `send-text 'env … omp --resume <sessionFile>'`; ohne ID `close` + neues Fenster.
+`resume`: neues Fenster mit `omp --resume <sessionFile>`.
+
+Warum diese Reihenfolge: Kitty ist das aktuelle Terminal und damit der Default; WezTerm bleibt vollständig unterstützt; `xdg-terminal-exec` und `gnome-terminal` fehlen auf diesem System.
 
 ## 5. Tool-API
 
@@ -103,18 +106,18 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 
 | Fall | Verhalten |
 |---|---|
-| WezTerm nicht erreichbar | Fallback-Kette; ohne Terminal-Strategie klarer Fehler |
+| Kitty ohne Socket / kein Terminal erreichbar | Kitty wird übersprungen; sonst Fallback-Kette; ohne Terminal-Strategie klarer Fehler |
 | Lead stirbt | Heartbeat stale + PID tot ⇒ `dead` in `list`; `close` räumt Pane ab |
 | doppelter Name | Fehler; `list` zeigt den lebenden Eintrag |
 | `send` an unbekannten Namen | Fehler; an bekannten toten Lead Fehler mit `resume`-Hinweis |
 | Master wird beendet | Leads laufen weiter (eigene Terminals); nächster Master findet sie per `list`/`read` |
-| Pane-ID fehlt (`wezterm start`) | `close` per PID |
+| Pane-ID fehlt (`wezterm start`, OS-Terminal) | `close` per PID |
 | Nachricht doppelt | möglich (at-least-once); Empfänger sieht zwei identische Nachrichten |
 
 ## 10. Tests & Abnahme
 
 - **Unit** (ohne Modell, ohne Terminal): Register lesen/schreiben, Nachrichten-JSON, Präfix-Auflösung, Terminal-Kommandoaufbau, JSONL-Parser, Subagent-Guard, Notify-Suppression.
-- **E2E**: `spawn` öffnet ein Pane, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `restart` startet OMP in derselben Pane neu (gleiche Pane-ID, neue PID); `close` killt das Pane; `resume` lädt die Session.
+- **E2E**: `spawn` öffnet ein Fenster, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `restart` startet OMP im selben Fenster neu (gleiche Fenster-ID, neue PID); `close` killt das Fenster; `resume` lädt die Session.
 - **Beweis-Messung**: interaktive TUI + Dateibus + Antwort `TERMOK` in 7,6 s (5 s Start enthalten), Pane 19.
 - **Abnahme**: alle Aktionen funktionieren; Subagent kann nicht senden; Master sieht nach Neustart die laufenden Leads.
 
@@ -127,8 +130,8 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 
 ## 12. Risiken
 
-- **WezTerm-Server** muss laufen; sonst greift der Fallback (andere Flag-Syntax, nicht alle Pfade getestet).
+- **Kitty-Remote-Control** (`allow_remote_control` + `listen_on`) bzw. **WezTerm-Server** muss laufen; sonst greift der Fallback (andere Flag-Syntax, nicht alle Pfade getestet).
 - **Dateibus** ist at-least-once und hat kein Ordering über Prozesse außer `ts`/`id`.
 - **Agent-Dir global**: Unterschiedliche `PI_CODING_AGENT_DIR`-Profile sehen sich nicht.
 - **`sendMessage`-Wake** ist in einer interaktiven TUI bewiesen, aber nicht unter paralleler Last mit mehreren Leads gemessen.
-- **Terminal-Umgebung** erbt die Umgebung des WezTerm-Servers, nicht die der Meta-Session; env-basierte API-Keys müssen dort vorhanden sein.
+- **Terminal-Umgebung** erbt die Umgebung des Terminal-Servers, nicht die der Meta-Session; env-basierte API-Keys müssen dort vorhanden sein.

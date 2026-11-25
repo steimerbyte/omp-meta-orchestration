@@ -1,9 +1,8 @@
 // Real end-to-end proof: bun e2e.ts
-// Opens ONE WezTerm window with an interactive OMP lead loaded from this
+// Opens ONE kitty window with an interactive OMP lead loaded from this
 // checkout, lets it register, sends it a bus message, waits for the auto-notify,
-// reads its session JSONL, then closes the pane and removes its test entries.
+// reads its session JSONL, then closes the window and removes its test entries.
 
-import { execFileSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -25,7 +24,7 @@ import {
 	waitForRegistration,
 } from "./bus";
 import { readSessionTail, readSessionText, tailLines } from "./session";
-import { closeLead, paneText, restartLead, spawnLead } from "./terminal";
+import { type PaneKind, closeLead, paneKindOf, paneText, restartLead, spawnLead } from "./terminal";
 
 const bus = busDir();
 const name = `e2e-lead-${process.pid}`;
@@ -36,16 +35,14 @@ const extension = join(import.meta.dir, "index.ts");
 const log = (message: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${message}`);
 
 let paneId: string | undefined;
+let paneKind: PaneKind | undefined;
 let sessionFile: string | undefined;
 let ok = false;
 
-function paneTail(): string {
-	if (!paneId) return "(no pane)";
+async function paneTail(): Promise<string> {
+	if (!paneId || !paneKind) return "(no pane)";
 	try {
-		return execFileSync("wezterm", ["cli", "get-text", "--pane-id", paneId, "--start-line", "-25"], {
-			encoding: "utf8",
-			timeout: 5_000,
-		}).trim();
+		return await paneText(paneId, paneKind, 25);
 	} catch (error) {
 		return `(pane read failed: ${(error as Error).message})`;
 	}
@@ -57,6 +54,7 @@ try {
 	const spawnAt = Date.now();
 	const outcome = await spawnLead({ name, cwd, master, role: "lead", agentDir: agentDir(), extension });
 	paneId = outcome.paneId;
+	paneKind = paneKindOf(outcome.method);
 	log(`spawn: ${outcome.method} pane ${paneId ?? "(none)"} in ${Date.now() - spawnAt} ms`);
 
 	const entry = await waitForRegistration(bus, name, 60_000);
@@ -73,7 +71,7 @@ try {
 	log("message posted to the lead's inbox");
 
 	const notify = await waitForMessage(bus, master, { from: name, timeoutMs: 240_000 });
-	if (!notify) throw new Error(`no auto-notify within 240 s; pane tail:\n${paneTail()}`);
+	if (!notify) throw new Error(`no auto-notify within 240 s; pane tail:\n${await paneTail()}`);
 	log(`auto-notify after ${Date.now() - askedAt} ms: ${notify.body}`);
 	if (!notify.body.includes("TERMOK")) throw new Error(`lead answer has no TERMOK: ${notify.body}`);
 	if (notify.kind !== "done" || !notify.body.includes("done")) throw new Error(`auto-notify is not a done message: ${JSON.stringify(notify)}`);
@@ -89,7 +87,8 @@ try {
 	await clearPaused(bus, name);
 	const tail = await readSessionTail(entry.sessionFile ?? "", 5);
 	if (!tail?.includes("TERMOK")) throw new Error(`tail has no TERMOK: ${tail ?? "(none)"}`);
-	const pane = await paneText(entry.paneId ?? "", 10);
+	if (!entry.paneId || !entry.paneKind) throw new Error("lead registered without a controllable pane");
+	const pane = await paneText(entry.paneId, entry.paneKind, 10);
 	if (!pane) throw new Error("pane text is empty");
 	await postMessage(bus, { from: master, to: name, body: "interrupt", kind: "interrupt" });
 	const interruptDeadline = Date.now() + 10_000;
@@ -102,7 +101,7 @@ try {
 	// restart in-place: same pane, new omp process (the session file must exist now)
 	const restartedAt = Date.now();
 	const restart = await restartLead(
-		{ paneId: entry.paneId, pid: entry.pid },
+		{ paneId: entry.paneId, paneKind: entry.paneKind, pid: entry.pid },
 		{ name, cwd, master, role: "lead", sessionFile: entry.sessionFile, agentDir: agentDir(), extension },
 	);
 	const restartDeadline = Date.now() + 60_000;
@@ -116,7 +115,7 @@ try {
 		if (Date.now() >= restartDeadline) break;
 		await Bun.sleep(200);
 	}
-	if (!restarted) throw new Error(`restart did not register a live lead; pane tail:\n${paneTail()}`);
+	if (!restarted) throw new Error(`restart did not register a live lead; pane tail:\n${await paneTail()}`);
 	if (restarted.paneId !== entry.paneId) throw new Error(`restart changed the pane: ${entry.paneId} -> ${restarted.paneId}`);
 	log(`restart: ${restart.method} pane ${restarted.paneId}, pid ${restarted.pid} after ${Date.now() - restartedAt} ms`);
 
@@ -125,8 +124,10 @@ try {
 	log(`list: ${listed.name} ${agentStatus(listed)} pid ${listed.pid} pane ${listed.paneId}`);
 
 	const firstPane = paneId;
-	log(`close: ${await closeLead({ paneId: firstPane, pid: restarted.pid })}`);
+	const firstKind = paneKind;
+	log(`close: ${await closeLead({ paneId: firstPane, paneKind: firstKind, pid: restarted.pid })}`);
 	paneId = undefined;
+	paneKind = undefined;
 	const closeDeadline = Date.now() + 5_000;
 	for (;;) {
 		const current = await readEntry(bus, name);
@@ -146,6 +147,7 @@ try {
 		extension,
 	});
 	paneId = resumed.paneId;
+	paneKind = paneKindOf(resumed.method);
 	const resumeDeadline = Date.now() + 60_000;
 	let again: AgentEntry | undefined;
 	for (;;) {
@@ -165,12 +167,12 @@ try {
 	ok = true;
 } catch (error) {
 	log(`E2E error: ${(error as Error).message}`);
-	log(`pane tail:\n${paneTail()}`);
+	log(`pane tail:\n${await paneTail()}`);
 } finally {
 	if (paneId) {
 		try {
 			const entry = await readEntry(bus, name);
-			log(`close: ${await closeLead({ paneId, pid: entry?.pid })}`);
+			log(`close: ${await closeLead({ paneId, paneKind, pid: entry?.pid })}`);
 		} catch (error) {
 			log(`close failed: ${(error as Error).message}`);
 		}

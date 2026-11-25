@@ -125,13 +125,19 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		const role = env("ADA_ROLE") ?? "master";
 		const desired = env("ADA_AGENT_NAME") ?? (role === "master" ? "master" : "lead");
 		const name = claimName(desired, process.pid, await readEntry(bus, desired));
+		// Only set for spawned leads: tells later control which terminal owns the id.
+		const kind = env("ADA_PANE_KIND");
+		const paneKind = kind === "kitty" || kind === "wezterm" ? kind : undefined;
+		const paneId =
+			paneKind === "kitty" ? env("KITTY_WINDOW_ID") : paneKind === "wezterm" ? env("WEZTERM_PANE") : undefined;
 		await writeEntry(bus, {
 			name,
 			role,
 			project: basename(ctx.cwd),
 			cwd: ctx.cwd,
 			pid: process.pid,
-			paneId: env("WEZTERM_PANE"),
+			paneId,
+			paneKind,
 			sessionFile: ctx.sessionManager.getSessionFile(),
 			master: env("ADA_MASTER"),
 			startedAt: Date.now(),
@@ -435,7 +441,10 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 				case "close": {
 					const entry = mustResolve(await listEntries(me.bus), need(params.target, "close needs a target"));
 					if (entry.name === me.name) throw new Error("refusing to close the calling session");
-					const how = await closeLead({ paneId: entry.paneId, pid: entry.pid }, detectTerminals());
+					const how = await closeLead(
+						{ paneId: entry.paneId, paneKind: entry.paneKind, pid: entry.pid },
+						detectTerminals(),
+					);
 					const current = await readEntry(me.bus, entry.name);
 					if (current) await writeEntry(me.bus, { ...current, heartbeat: Date.now(), endedAt: Date.now() });
 					return render({ target: entry.name, how }, `\u{F00D} closed ${entry.name}: ${how}`);
@@ -456,7 +465,11 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					};
 					const outcome =
 						agentStatus(entry) === "alive"
-							? await restartLead({ paneId: entry.paneId, pid: entry.pid }, request, detectTerminals())
+							? await restartLead(
+									{ paneId: entry.paneId, paneKind: entry.paneKind, pid: entry.pid },
+									request,
+									detectTerminals(),
+								)
 							: await spawnLead(request);
 					await postMessage(me.bus, { from: me.name, to: entry.name, body: CONTINUATION_PROMPT });
 					const parts = [`\u{F01E} restarted ${entry.name} via ${outcome.method}`];
@@ -547,7 +560,8 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					const lines = Math.min(Math.max(params.lines ?? DEFAULT_READ_LINES, 1), 200);
 					if (params.source === "pane") {
 						if (!entry.paneId) throw new Error(`no pane id for "${entry.name}"`);
-						const text = await paneText(entry.paneId, lines);
+						if (!entry.paneKind) throw new Error(`no terminal recorded for "${entry.name}"; restart it once`);
+						const text = await paneText(entry.paneId, entry.paneKind, lines);
 						return render({ target: entry.name, source: "pane", lines }, `\u{F0CA} ${entry.name} (pane)\n${text}`);
 					}
 					if (!entry.sessionFile) throw new Error(`no session file for "${entry.name}"`);

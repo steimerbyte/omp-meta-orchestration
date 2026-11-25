@@ -19,6 +19,8 @@ export interface AgentEntry {
 	cwd: string;
 	pid: number;
 	paneId?: string;
+	/** Which terminal owns paneId; control commands differ. */
+	paneKind?: "kitty" | "wezterm";
 	sessionFile?: string;
 	master?: string;
 	startedAt: number;

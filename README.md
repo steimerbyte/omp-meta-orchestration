@@ -19,6 +19,15 @@ export META_ORCHESTRATION_EXTENSION="$HOME/workspace/omp-meta-orchestration/inde
 
 `META_ORCHESTRATION_EXTENSION` liest der Master und gibt sie als `-e <pfad>` an die von `spawn`/`resume` erzeugten Leads weiter.
 
+Kitty ist der Default und braucht Remote Control in `~/.config/kitty/kitty.conf`:
+
+```conf
+allow_remote_control socket-only
+listen_on unix:${XDG_RUNTIME_DIR}/kitty-omp
+```
+
+Danach Kitty einmal neu starten; erst dann bekommt OMP `KITTY_LISTEN_ON`. Ohne die Optionen fallen Leads auf WezTerm bzw. OS-Terminals zurück.
+
 ## Tool-API
 
 Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakten Namen oder ein eindeutiges Präfix; bei Mehrdeutigkeit kommt die Kandidatenliste.
@@ -30,12 +39,12 @@ Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakte
 | `send` | `to`, `text` | IRC-Nachricht an Lead/Master; `to:"all"` nur Master (an alle lebenden Nicht-Master) |
 | `wait` | `from?`, `timeoutMs?` | Blockiert auf die nächste Bus-Nachricht, optional nur von einem Absender (Default 60000 ms) |
 | `read` | `target`, `lines?` | Letzte Assistant-Textnachricht aus der Session-JSONL des Leads, letzte `lines` Zeilen (Default 40) |
-| `close` | `target` | Pane per `wezterm cli kill-pane`, danach `SIGTERM` per PID (omp kann die Pane überleben); Register wird als beendet markiert |
+| `close` | `target` | Fenster per `kitty @ close-window` bzw. Pane per `wezterm cli kill-pane` (je nach aufgezeichnetem `paneKind`), danach `SIGTERM` per PID (omp kann beides überleben); Register wird als beendet markiert |
 | `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten: `/exit` per `send-text`, warten auf das PID-Ende, dann `omp --resume <sessionFile>` in die Shell; ohne Pane-ID Fallback `close` + neues Fenster |
 | `resume` | `name`, `cwd?` | Startet den Lead in neuem Fenster mit `omp --resume <sessionFile>` und sendet den Continuation-Prompt; `cwd` default: gespeichertes `cwd` |
 | `status` | `target?` | Health je Lead: Status, Heartbeat-Alter, Inbox-Größe, Session-Größe, letzte Zeile, Warnungen (stale, dead, volle Inbox) |
 | `interrupt` | `target` | Bricht den laufenden Turn ab: Bus-Nachricht `kind:"interrupt"`, die Lead-Extension ruft `ctx.abort()`; Session bleibt |
-| `tail` | `target`, `lines?`, `source?` (`session`\|`pane`) | Letzte Session-Events als `role: text` oder den sichtbaren Pane-Text per `wezterm cli get-text` |
+| `tail` | `target`, `lines?`, `source?` (`session`\|`pane`) | Letzte Session-Events als `role: text` oder den sichtbaren Fenster-/Pane-Text per `kitty @ get-text` bzw. `wezterm cli get-text` |
 | `pause`/`unpause` | `target` | Hält die Bus-Zustellung an bzw. gibt sie frei; Nachrichten bleiben in der Inbox |
 
 ## Beispiele
@@ -86,7 +95,9 @@ Am terminalen `agent_end` (nicht `willContinue`/`awaitingAsyncWork`) sendet ein 
 | `ADA_ROLE` | Rolle; von `spawn` gesetzt (`lead`, per `role?` überschreibbar). Der Master hat keine `ADA_ROLE` |
 | `ADA_AGENT_NAME` | Registername; Default `master` bzw. `lead` |
 | `ADA_MASTER` | Name des Masters; Ziel des Auto-Notify, wird an Leads vererbt |
-| `WEZTERM_PANE` | Pane-ID, die der Lead selbst ins Register schreibt; Basis für `close` per `kill-pane` |
+| `ADA_PANE_KIND` | `kitty` oder `wezterm`; vom Spawn gesetzt. Bestimmt, welches Terminal den aufgezeichneten `paneId` steuert |
+| `KITTY_WINDOW_ID` | Fenster-ID des Kitty-Leads; landet mit `paneKind: "kitty"` im Register |
+| `WEZTERM_PANE` | Pane-ID des WezTerm-Leads; landet mit `paneKind: "wezterm"` im Register |
 | `PI_CODING_AGENT_DIR` | Bus-Wurzel, Default `~/.omp/agent` |
 
 Namenskollision: Ist der Wunschname von einem anderen lebenden Prozess belegt, registriert sich die Session als `<name>-<pid>`.
@@ -112,10 +123,11 @@ Deckt Dateibus (Register, Nachrichten, Präfix-Auflösung, Warten), Terminal-arg
 bun e2e.ts
 ```
 
-Öffnet genau ein sichtbares WezTerm-Fenster mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, startet den Lead per `restart` in derselben Pane neu (gleiche Pane-ID, neue PID), schließt das Pane, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis und Fenster selbst auf. Gemessen auf dieser Box: Registrierung nach 2–3 s, Antwort `TERMOK` 0,8–2,4 s nach dem Senden, Restart 1,25 s, gesamter Lauf ~10 s.
+Öffnet genau ein sichtbares Kitty-Fenster mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, startet den Lead per `restart` im selben Fenster neu (gleiche Fenster-ID, neue PID), schließt das Fenster, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis und Fenster selbst auf. Gemessen auf dieser Box: Registrierung nach 2–3 s, Antwort `TERMOK` 0,8–2,4 s nach dem Senden, Restart 1,25 s, gesamter Lauf ~10 s.
 
 ## Grenzen
 
-- `wezterm cli spawn` braucht den laufenden WezTerm-Mux-Server; sonst Fallback `setsid -f wezterm start`, dann `xdg-terminal-exec`, dann `gnome-terminal`. Ohne Terminal-Strategie klarer Fehler. Die Pane läuft `sh -c '<omp>; exec sh'`, damit `restart` nach `/exit` wieder OMP starten kann.
-- Das Terminal erbt die Env des WezTerm-Servers, nicht die der Master-Session; env-basierte API-Keys müssen dort stehen. `spawn`/`resume` setzen die Bus-Wurzel (`PI_CODING_AGENT_DIR`) deshalb explizit auf die des Masters; zwei unabhängige Master in verschiedenen Profilen sehen sich trotzdem nicht.
-- `wezterm start` liefert keine Pane-ID; `close` geht dann über die PID, `restart` fällt auf `close` + neues Fenster zurück.
+- Reihenfolge: Kitty-Remote-Control (Default), `wezterm cli spawn`, `setsid -f wezterm start`, `xdg-terminal-exec`, `gnome-terminal`. Kitty braucht `allow_remote_control socket-only` und `listen_on unix:${XDG_RUNTIME_DIR}/kitty-omp` in `kitty.conf`; ohne Socket (`KITTY_LISTEN_ON`) wird Kitty übersprungen. Nach einer Änderung an `kitty.conf` muss die Kitty-Instanz neu starten.
+- Jedes Fenster läuft `sh -c '<omp>; exec sh'`, damit `restart` nach `/exit` wieder OMP starten kann. Der Spawn setzt `ADA_PANE_KIND`; der Lead schreibt `paneId` + `paneKind` ins Register, und nur der passende Backend darf dieses Fenster schließen, neu starten oder auslesen (Kitty- und WezTerm-IDs kollidieren sonst).
+- Das Terminal erbt die Env des Terminal-Servers, nicht die der Master-Session; env-basierte API-Keys müssen dort stehen. `spawn`/`resume` setzen die Bus-Wurzel (`PI_CODING_AGENT_DIR`) deshalb explizit auf die des Masters; zwei unabhängige Master in verschiedenen Profilen sehen sich trotzdem nicht.
+- `wezterm start` und die OS-Default-Terminals liefern keine Pane-ID; dort geht `close` über die PID und `restart` über `close` + neues Fenster.

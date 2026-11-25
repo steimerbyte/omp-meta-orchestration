@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" role="img" aria-label="Kommunikationswege der Meta-Orchestration: Master, IRC-Dateibus, Leads in WezTerm, Subagents">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" role="img" aria-label="Kommunikationswege der Meta-Orchestration: Master, IRC-Dateibus, Leads in Kitty, Subagents">
   <defs>
     <marker id="arrow-accent" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="8" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,0 L8,3 L0,6 Z" fill="var(--accent)"/>
@@ -48,14 +48,14 @@
   <!-- Lead A -->
   <rect x="70" y="430" width="330" height="96" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
   <text x="235" y="458" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="var(--fg)">Lead A — Projekt A</text>
-  <text x="235" y="480" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">WezTerm · OMP-TUI</text>
+  <text x="235" y="480" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">Kitty · OMP-TUI</text>
   <text x="235" y="499" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">eigenes Kontextfenster · Session-Datei</text>
   <text x="235" y="516" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">ADA_ROLE=lead</text>
 
   <!-- Lead B -->
   <rect x="560" y="430" width="330" height="96" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
   <text x="725" y="458" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="var(--fg)">Lead B — Projekt B</text>
-  <text x="725" y="480" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">WezTerm · OMP-TUI</text>
+  <text x="725" y="480" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="var(--muted)">Kitty · OMP-TUI</text>
   <text x="725" y="499" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="var(--muted)">eigenes Kontextfenster · Session-Datei</text>
   <text x="725" y="516" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">ADA_ROLE=lead</text>
 
