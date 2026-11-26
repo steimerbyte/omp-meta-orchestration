@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	agentStatus,
+	claimMasterName,
 	claimName,
 	clearPaused,
 	inboxDir,
 	isPaused,
 	listEntries,
+	masterId,
 	matchesFrom,
 	messageCount,
 	pendingMessages,
@@ -82,8 +84,34 @@ describe("register", () => {
 	});
 });
 
+describe("master ids", () => {
+	test("six digits, stable per session, never reused by another session", async () => {
+		const bus = await newBus();
+		const seed = "/sessions/one.jsonl";
+		const first = await claimMasterName(bus, seed);
+		expect(first).toMatch(/^master-\d{6}$/);
+		expect(first).toBe(`master-${masterId(seed)}`);
+
+		// Resume: the same sessionFile keeps the id.
+		await writeEntry(bus, entry(first, { role: "master", sessionFile: seed, pid: 999_999, endedAt: 5 }));
+		expect(await claimMasterName(bus, seed)).toBe(first);
+
+		// A foreign session (even dead) never inherits the id.
+		await writeEntry(bus, entry(first, { role: "master", sessionFile: "/sessions/other.jsonl", pid: 999_999 }));
+		const next = await claimMasterName(bus, seed);
+		expect(next).toMatch(/^master-\d{6}$/);
+		expect(next).not.toBe(first);
+	});
+});
+
 describe("resolveEntry", () => {
 	const entries = [entry("star-lead"), entry("star-critic"), entry("other")];
+
+	test("a six-digit #id resolves to its master", () => {
+		const masters = [entry("master-123456", { role: "master" })];
+		expect(resolveEntry(masters, "#123456")).toEqual({ entry: masters[0]! });
+		expect(resolveEntry(masters, "#123")).toEqual({ error: 'unknown agent "#123"' });
+	});
 
 	test("exact name wins over prefixes", () => {
 		expect(resolveEntry(entries, "star-lead")).toEqual({ entry: entries[0]! });

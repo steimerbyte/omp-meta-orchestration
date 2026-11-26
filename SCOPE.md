@@ -31,7 +31,7 @@ Master (Meta-Session, Tool `meta_orchestration`)
 - Jeder **main**-Agent (Master und Lead) hat die Extension geladen, die sein Postfach alle 500 ms pollt und Nachrichten per `pi.sendMessage` zustellt. Idle ⇒ Turn startet; busy ⇒ `nextTurn`-Queue.
 - **Subagents** (`ctx.agent.kind === "sub"`) pollen nicht und dürfen das Tool nicht benutzen.
 - **Register**: Jeder main-Agent schreibt bei `session_start` seinen Eintrag, aktualisiert ihn per Heartbeat (10 s) und markiert ihn bei `session_shutdown` als beendet. Die PID im Eintrag ist die des OMP-Prozesses.
-- **Master-Identität**: `ADA_AGENT_NAME` oder `master`; Kollision ⇒ `master-<pid>`. Jeder Lead erhält `ADA_MASTER=<master>`.
+- **Master-Identität**: `ADA_AGENT_NAME` oder `master-######` (SHA-256 der Session-Datei, erste 4 Bytes mod 1e6, sechsstellig). Die ID bleibt über `--resume` stabil, eine fremde Session erbt sie nie — bei Belegung wird deterministisch die nächste freie ID gewählt. Anzeige `master #482913`, als Ziel `#482913`. Jeder Lead erhält `ADA_MASTER=<master-######>` und darf nur diesen Master adressieren (`to:"master"` löst auf ihn auf).
 - **Lead-Identität**: `ADA_ROLE=lead`, `ADA_AGENT_NAME=<name>`, `ADA_MASTER=<master>`.
 
 ## 4. Terminal-Adapter

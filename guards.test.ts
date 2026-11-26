@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkTool } from "./index";
+import { checkLeadMessage, checkSpawnName, checkTool, leadRecipient } from "./index";
 
 describe("subagent guard", () => {
 	test("every action is refused for subagents", () => {
@@ -35,5 +35,29 @@ describe("lead guard", () => {
 	test("only the master broadcasts", () => {
 		expect(checkTool("send", "main", { isLead: true, to: "all" })).toContain("only the master");
 		expect(checkTool("send", "main", { isLead: true, to: "star-lead" })).toBeUndefined();
+	});
+});
+
+describe("lead recipient", () => {
+	test('"master" means the own master, other targets stay literal', () => {
+		expect(leadRecipient("master", "master-482913")).toBe("master-482913");
+		expect(leadRecipient("master", undefined)).toBe("master");
+		expect(leadRecipient("star-lead", "master-482913")).toBe("star-lead");
+	});
+
+	test("a lead may only message its own master", () => {
+		expect(checkLeadMessage({ name: "master-482913", role: "master" }, "master-482913")).toBeUndefined();
+		expect(checkLeadMessage({ name: "master-111111", role: "master" }, "master-482913")).toContain("master-482913");
+		expect(checkLeadMessage({ name: "master-111111", role: "master" }, undefined)).toContain("none recorded");
+		expect(checkLeadMessage({ name: "star-lead", role: "lead" }, "master-482913")).toBeUndefined();
+	});
+});
+
+describe("spawn name", () => {
+	test("master names are reserved and the master's own name is refused", () => {
+		expect(checkSpawnName("master", "master-482913")).toContain("reserved");
+		expect(checkSpawnName("master-123456", "master-482913")).toContain("reserved");
+		expect(checkSpawnName("boss", "boss")).toContain("master's own name");
+		expect(checkSpawnName("star-lead", "master-482913")).toBeUndefined();
 	});
 });

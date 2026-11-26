@@ -9,10 +9,12 @@ import {
 	type AgentEntry,
 	type BusMessage,
 	HEARTBEAT_MS,
+	MASTER_NAME,
 	POLL_MS,
 	agentDir,
 	agentStatus,
 	busDir,
+	claimMasterName,
 	claimName,
 	listEntries,
 	clearPaused,
@@ -83,6 +85,7 @@ interface Self {
 	name: string;
 	role: string;
 	bus: string;
+	master?: string;
 }
 
 /**
@@ -98,6 +101,26 @@ export function checkTool(
 	if (!options.isLead) return undefined;
 	if (["spawn", "resume", "close", "restart", "interrupt", "pause", "unpause"].includes(action)) return `a lead cannot ${action} other agents`;
 	if (action === "send" && options.to === "all") return "only the master can broadcast to all";
+	return undefined;
+}
+
+/** A lead writing to "master" means its own master, never another one. */
+export function leadRecipient(to: string, ownMaster: string | undefined): string {
+	return to === "master" && ownMaster ? ownMaster : to;
+}
+
+export function checkLeadMessage(
+	target: { name: string; role: string },
+	ownMaster: string | undefined,
+): string | undefined {
+	if (target.role !== "master" || target.name === ownMaster) return undefined;
+	return `a lead may only message its own master (${ownMaster ?? "none recorded"})`;
+}
+
+export function checkSpawnName(name: string, masterName: string): string | undefined {
+	if (!NAME_PATTERN.test(name)) return `invalid lead name "${name}"`;
+	if (MASTER_NAME.test(name)) return `"${name}" is reserved for masters`;
+	if (name === masterName) return "cannot spawn a lead with the master's own name";
 	return undefined;
 }
 
@@ -123,7 +146,13 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		if (self) return self;
 		const bus = busDir();
 		const role = env("ADA_ROLE") ?? "master";
-		const desired = env("ADA_AGENT_NAME") ?? (role === "master" ? "master" : "lead");
+		const explicit = env("ADA_AGENT_NAME");
+		const desired =
+			role === "master"
+				? explicit && explicit !== "master"
+					? explicit
+					: await claimMasterName(bus, ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`)
+				: explicit ?? "lead";
 		const name = claimName(desired, process.pid, await readEntry(bus, desired));
 		// Only set for spawned leads: tells later control which terminal owns the id.
 		const kind = env("ADA_PANE_KIND");
@@ -143,7 +172,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 			startedAt: Date.now(),
 			heartbeat: Date.now(),
 		});
-		self = { name, role, bus };
+		self = { name, role, bus, master: env("ADA_MASTER") };
 		return self;
 	}
 
@@ -206,7 +235,10 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		try {
 			const me = await ensureSelf(ctx);
 			if (ctx.hasUI) {
-				const label = me.role === "master" ? "master" : `lead: ${me.name}`;
+				const label =
+					me.role === "master"
+						? me.name.replace(/^master-(\d{6})$/, "master #$1")
+						: `lead: ${me.name}`;
 				ctx.ui.setStatus("meta-role", `${ROLE_GLYPHS[me.role] ?? ""} ${label}`);
 			}
 			startHeartbeat(me);
@@ -234,7 +266,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 	pi.on("agent_end", (event, ctx) => {
 		if (ctx.agent.kind !== "main" || !self || self.role === "master") return;
 		if (event.willContinue === true || event.awaitingAsyncWork === true) return;
-		const master = env("ADA_MASTER");
+		const master = self.master ?? env("ADA_MASTER");
 		if (!master || master === self.name) return;
 		const line = lastAssistantLine(event.messages);
 		const body = capLine(`[${self.role}] ${self.name} done${line ? ` — ${line}` : ""}`, NOTIFY_MAX);
@@ -283,7 +315,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		name: "meta_orchestration",
 		label: "Meta-Orchestration",
 		description:
-			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause. Leads have their own context, session file and terminal. This is not for task subagents.",
+			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause. Leads have their own context, session file and terminal. This is not for task subagents. Each master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
 		approval: "exec",
 		loadMode: "essential",
 		parameters,
@@ -322,7 +354,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 						rows
 							.map(
 								row =>
-									`${row.name}\t${row.role}\t${row.project}\tpid ${row.pid}\t${row.paneId ? `pane ${row.paneId}` : "no pane"}\t${row.status}\thb ${Math.round(row.heartbeatAgeMs / 1000)}s\tinbox ${row.inbox}`,
+									`${row.name}\t${row.master ? `${row.role}@${row.master}` : row.role}\t${row.project}\tpid ${row.pid}\t${row.paneId ? `pane ${row.paneId}` : "no pane"}\t${row.status}\thb ${Math.round(row.heartbeatAgeMs / 1000)}s\tinbox ${row.inbox}`,
 							)
 							.join("\n") || "no agents registered yet";
 					return render({ agents: rows }, `\u{F03A} ${text}`);
@@ -330,8 +362,8 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 
 				case "spawn": {
 					const name = need(params.name, "spawn needs a name");
-					if (!NAME_PATTERN.test(name)) throw new Error(`invalid lead name "${name}"`);
-					if (name === me.name) throw new Error("cannot spawn a lead with the master's own name");
+					const deniedName = checkSpawnName(name, me.name);
+					if (deniedName) throw new Error(deniedName);
 					const cwd = await requireDir(need(params.cwd, "spawn needs cwd"));
 					const existing = await readEntry(me.bus, name);
 					if (existing && agentStatus(existing) === "alive") {
@@ -400,7 +432,12 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 							`\u{F0A1} broadcast → ${targets.map(target => target.name).join(", ")}`,
 						);
 					}
-					const entry = mustResolve(entries, to);
+					const recipient = isLead ? leadRecipient(to, me.master) : to;
+					const entry = mustResolve(entries, recipient);
+					if (isLead) {
+						const foreign = checkLeadMessage(entry, me.master);
+						if (foreign) throw new Error(foreign);
+					}
 					const status = agentStatus(entry);
 					if (status !== "alive") {
 						throw new Error(

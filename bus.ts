@@ -4,7 +4,7 @@
 //
 // Everything is written with tmp+rename, so a reader never sees a half file.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -106,20 +106,45 @@ export function resolveEntry(
 	entries: AgentEntry[],
 	target: string,
 ): { entry: AgentEntry } | { error: string } {
-	const exact = entries.find(entry => entry.name === target);
+	// The display form of a master id: "#123456" addresses "master-123456".
+	const wanted = /^#\d{6}$/.test(target) ? `master-${target.slice(1)}` : target;
+	const exact = entries.find(entry => entry.name === wanted);
 	if (exact) return { entry: exact };
-	const matches = entries.filter(entry => entry.name.startsWith(target));
+	const matches = entries.filter(entry => entry.name.startsWith(wanted));
 	if (matches.length === 1) return { entry: matches[0]! };
 	if (matches.length > 1) {
-		return { error: `"${target}" is ambiguous: ${matches.map(entry => entry.name).join(", ")}` };
+		return { error: `"${wanted}" is ambiguous: ${matches.map(entry => entry.name).join(", ")}` };
 	}
-	return { error: `unknown agent "${target}"` };
+	return { error: `unknown agent "${wanted}"` };
 }
 
 /** Keep the wanted name unless a different live process already owns it. */
 export function claimName(desired: string, pid: number, existing: AgentEntry | undefined): string {
 	if (!existing || existing.pid === pid || agentStatus(existing) !== "alive") return desired;
 	return `${desired}-${pid}`;
+}
+
+/** Reserved for masters: bare "master" (legacy) or "master-######". */
+export const MASTER_NAME = /^master(-\d{6})?$/;
+
+/** Stable six-digit master id derived from the session seed. */
+export function masterId(seed: string): string {
+	const digest = createHash("sha256").update(seed).digest();
+	return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, "0");
+}
+
+/**
+ * One id per session: --resume keeps it, a different session (dead or not)
+ * never reuses it, so a stale id cannot point at another master.
+ */
+export async function claimMasterName(bus: string, seed: string): Promise<string> {
+	const start = Number(masterId(seed));
+	for (let offset = 0; offset < 1_000_000; offset++) {
+		const name = `master-${String((start + offset) % 1_000_000).padStart(6, "0")}`;
+		const existing = await readEntry(bus, name);
+		if (!existing || existing.sessionFile === seed) return name;
+	}
+	throw new Error("no free master id after 1000000 probes");
 }
 
 export async function readEntry(bus: string, name: string): Promise<AgentEntry | undefined> {
