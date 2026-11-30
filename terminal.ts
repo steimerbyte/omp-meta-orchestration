@@ -1,15 +1,15 @@
-// Terminal adapter. First hit wins: kitty remote control, wezterm mux pane,
-// wezterm new GUI, xdg-terminal-exec, gnome-terminal. Each spec is a plain argv
-// array so the fallback chain is unit-testable without opening a window.
+// Terminal adapter. First hit wins: orca terminal, kitty remote control, wezterm
+// mux pane, wezterm new GUI, xdg-terminal-exec, gnome-terminal. Each spec is a
+// plain argv array so the fallback chain is unit-testable without opening a window.
 
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { basename, delimiter, join } from "node:path";
 
-export type TerminalMethod = "kitty" | "wezterm-cli" | "wezterm-start" | "xdg-terminal-exec" | "gnome-terminal";
+export type TerminalMethod = "orca" | "kitty" | "wezterm-cli" | "wezterm-start" | "xdg-terminal-exec" | "gnome-terminal";
 
 /** Which terminal owns a recorded pane/window id; control commands differ. */
-export type PaneKind = "kitty" | "wezterm";
+export type PaneKind = "orca" | "kitty" | "wezterm";
 
 export interface LaunchRequest {
 	name: string;
@@ -28,11 +28,14 @@ export interface LaunchSpec {
 	method: TerminalMethod;
 	command: string;
 	args: string[];
+	/** Working directory the terminal CLI resolves its workspace from. */
+	cwd?: string;
 	/** Whether stdout carries the window/pane id. */
 	capture: boolean;
 }
 
 export interface Terminals {
+	orca: boolean;
 	kitty: boolean;
 	wezterm: boolean;
 	setsid: boolean;
@@ -42,6 +45,7 @@ export interface Terminals {
 
 /** The backend a spawn method hands control of. */
 export function paneKindOf(method: TerminalMethod): PaneKind | undefined {
+	if (method === "orca") return "orca";
 	if (method === "kitty") return "kitty";
 	if (method === "wezterm-cli" || method === "wezterm-start") return "wezterm";
 	return undefined;
@@ -84,20 +88,42 @@ export function ompCommand(env: NodeJS.ProcessEnv = process.env, execPath: strin
 	return findCommand("omp", env) ?? "omp";
 }
 
-function shellLine(request: LaunchRequest, env: string[], args: string[]): string {
+/** `keepShell` appends `exec sh` for terminals whose window dies with its command. */
+function shellLine(request: LaunchRequest, env: string[], args: string[], keepShell = true): string {
 	const command = ["env", ...env, ompCommand(), ...args].map(shellQuote).join(" ");
-	return `cd ${shellQuote(request.cwd)} && ${command}; exec sh`;
+	const line = `cd ${shellQuote(request.cwd)} && ${command}`;
+	return keepShell ? `${line}; exec sh` : line;
 }
 
 /**
- * Ordered fallbacks: kitty first (the current default), then the wezterm mux,
- * then OS defaults. A terminal that hands out a window/pane id also sets
- * ADA_PANE_KIND, so the lead records which backend may control it later.
+ * Ordered fallbacks: orca (the current frontend), then kitty remote control,
+ * the wezterm mux, and OS defaults. A terminal that hands out a window/pane id
+ * also sets ADA_PANE_KIND, so the lead records which backend may control it.
  */
 export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): LaunchSpec[] {
 	const args = ompArgs(request);
 	const env = launchEnv(request);
 	const specs: LaunchSpec[] = [];
+	if (terminals.orca) {
+		specs.push({
+			method: "orca",
+			command: "orca",
+			args: [
+				"terminal",
+				"create",
+				"--worktree",
+				"current",
+				"--title",
+				request.name,
+				"--command",
+				// Orca types --command into the tab's login shell, so the shell stays.
+				shellLine(request, [...env, "ADA_PANE_KIND=orca"], args, false),
+				"--json",
+			],
+			cwd: request.cwd,
+			capture: true,
+		});
+	}
 	if (terminals.kitty) {
 		specs.push({
 			method: "kitty",
@@ -154,7 +180,20 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 	}
 	// OS-default terminals hand out no id: clear inherited terminal ids so the
 	// lead records no pane that this plugin could not control.
-	const plainLine = shellLine(request, [...env, "KITTY_WINDOW_ID=", "WEZTERM_PANE="], args);
+	const plainLine = shellLine(
+		request,
+		[
+			...env,
+			"KITTY_WINDOW_ID=",
+			"WEZTERM_PANE=",
+			"ORCA_TERMINAL_HANDLE=",
+			"ORCA_PANE_KEY=",
+			"ORCA_AGENT_SESSION_ID=",
+			"ORCA_STRUCTURED_SESSION=",
+			"TERM_PROGRAM=",
+		],
+		args,
+	);
 	if (terminals.xdgTerminalExec) {
 		specs.push({
 			method: "xdg-terminal-exec",
@@ -173,7 +212,7 @@ export function buildLaunchSpecs(request: LaunchRequest, terminals: Terminals): 
 	}
 	if (specs.length === 0) {
 		throw new Error(
-			"no terminal available: kitty needs allow_remote_control + listen_on in kitty.conf; otherwise install wezterm, xdg-terminal-exec or gnome-terminal",
+			"no terminal available: orca needs a registered workspace; kitty needs allow_remote_control + listen_on in kitty.conf; otherwise install wezterm, xdg-terminal-exec or gnome-terminal",
 		);
 	}
 	return specs;
@@ -197,10 +236,39 @@ export function hasCommand(name: string, env: NodeJS.ProcessEnv = process.env): 
 	return findCommand(name, env) !== undefined;
 }
 
+/** Where this process runs: an Orca chat, an Orca terminal tab, or a plain terminal. */
+export type Host = "orca-chat" | "orca-terminal" | "kitty" | "wezterm" | "terminal";
+
+/**
+ * Innermost terminal wins: a kitty window started from an Orca tab still carries
+ * ORCA_* in its env, while an Orca tab sets TERM_PROGRAM=Orca and no kitty ids.
+ */
+export function detectHost(env: NodeJS.ProcessEnv = process.env): Host {
+	if (env.KITTY_WINDOW_ID) return "kitty";
+	if (env.WEZTERM_PANE) return "wezterm";
+	if (env.ORCA_TERMINAL_HANDLE || env.TERM_PROGRAM === "Orca") return "orca-terminal";
+	if (env.ORCA_STRUCTURED_SESSION || env.ORCA_AGENT_SESSION_ID) return "orca-chat";
+	return "terminal";
+}
+
+/** Pane kind of this process's own terminal; undefined when it owns no id. */
+export function hostPaneKind(env: NodeJS.ProcessEnv = process.env): PaneKind | undefined {
+	const host = detectHost(env);
+	if (host === "orca-terminal") return "orca";
+	if (host === "kitty") return "kitty";
+	if (host === "wezterm") return "wezterm";
+	return undefined;
+}
+
 export function detectTerminals(env: NodeJS.ProcessEnv = process.env): Terminals {
 	// KITTY_LISTEN_ON exists only when the running kitty allows remote control;
-	// the binary alone cannot open and drive a lead window.
+	// the binary alone cannot open and drive a lead window. Orca is a spawn target
+	// only for a process that runs inside Orca — a foreign terminal may still have
+	// the CLI on PATH.
+	const host = detectHost(env);
+	const inOrca = host === "orca-chat" || host === "orca-terminal";
 	return {
+		orca: inOrca && hasCommand("orca", env),
 		kitty: Boolean(env.KITTY_LISTEN_ON) && hasCommand("kitty", env),
 		wezterm: hasCommand("wezterm", env),
 		setsid: hasCommand("setsid", env),
@@ -217,6 +285,33 @@ export function lastNumericLine(stdout: string): string | undefined {
 		.filter(Boolean)
 		.reverse();
 	return lines.find(line => /^\d+$/.test(line));
+}
+
+/** Parsed CLI JSON; undefined when stdout is not JSON. */
+function parseJson(stdout: string): unknown {
+	try {
+		return JSON.parse(stdout);
+	} catch {
+		return undefined;
+	}
+}
+
+/** One property of a parsed JSON object, narrowed to object+key before the read. */
+function own(value: unknown, key: string): unknown {
+	if (typeof value !== "object" || value === null || !(key in value)) return undefined;
+	return (value as Record<string, unknown>)[key];
+}
+
+/** `orca terminal create --json` returns the runtime handle of the new tab. */
+export function orcaHandle(stdout: string): string | undefined {
+	const handle = own(own(own(parseJson(stdout), "result"), "terminal"), "handle");
+	return typeof handle === "string" ? handle : undefined;
+}
+
+/** `orca terminal read --screen --json` returns the rendered frame as a tail array. */
+export function orcaTail(stdout: string): string | undefined {
+	const tail = own(own(own(parseJson(stdout), "result"), "terminal"), "tail");
+	return Array.isArray(tail) ? tail.join("\n") : undefined;
 }
 
 interface RunResult {
@@ -236,6 +331,7 @@ function runSpec(spec: LaunchSpec): Promise<RunResult> {
 		resolve(result);
 	};
 	const child = spawn(spec.command, spec.args, {
+		cwd: spec.cwd,
 		detached: !spec.capture,
 		stdio: spec.capture ? ["ignore", "pipe", "pipe"] : ["ignore", "ignore", "ignore"],
 	});
@@ -275,7 +371,7 @@ export async function spawnLead(
 			continue;
 		}
 		if (!spec.capture) return { method: spec.method };
-		const paneId = lastNumericLine(result.stdout);
+		const paneId = spec.method === "orca" ? orcaHandle(result.stdout) : lastNumericLine(result.stdout);
 		if (!paneId) {
 			failures.push(`${spec.method}: no pane id in output`);
 			continue;
@@ -295,6 +391,29 @@ interface PaneControl {
 }
 
 function paneControl(kind: PaneKind, paneId: string, terminals: Terminals): PaneControl | undefined {
+	if (kind === "orca" && terminals.orca) {
+		const run = (args: string[]) => runSpec({ method: "orca", command: "orca", args, capture: true });
+		return {
+			method: "orca",
+			noun: "terminal",
+			// Verbatim PTY input: the caller's trailing \r submits the line.
+			sendText: text => run(["terminal", "send", "--terminal", paneId, "--text", text, "--json"]),
+			close: () => run(["terminal", "close", "--terminal", paneId, "--json"]),
+			text: async lines => {
+				const result = await run([
+					"terminal",
+					"read",
+					"--terminal",
+					paneId,
+					"--screen",
+					"--limit",
+					String(Math.max(1, lines)),
+					"--json",
+				]);
+				return { ...result, stdout: orcaTail(result.stdout) ?? result.stdout };
+			},
+		};
+	}
 	if (kind === "kitty" && terminals.kitty) {
 		const run = (args: string[]) => runSpec({ method: "kitty", command: "kitty", args, capture: true });
 		return {

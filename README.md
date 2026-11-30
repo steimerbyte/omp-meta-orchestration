@@ -19,14 +19,18 @@ export META_ORCHESTRATION_EXTENSION="$HOME/workspace/omp-meta-orchestration/inde
 
 `META_ORCHESTRATION_EXTENSION` liest der Master und gibt sie als `-e <pfad>` an die von `spawn`/`resume` erzeugten Leads weiter.
 
-Kitty ist der Default und braucht Remote Control in `~/.config/kitty/kitty.conf`:
+Orca ist der Default: eine laufende Orca-App und ein registrierter Workspace (`orca repo add <cwd>`, einmal pro Projekt). Der Spawn ruft `orca terminal create --worktree current --command … --json` auf, bekommt eine `term_…`-ID zurück und öffnet den Lead als Tab, ohne den Fokus zu stehlen. Ist der `cwd` kein Orca-Workspace, scheitert der Versuch mit `selector_not_found` und die Fallback-Kette greift.
+
+Kitty bleibt als Fallback und braucht Remote Control in `~/.config/kitty/kitty.conf`:
 
 ```conf
 allow_remote_control socket-only
 listen_on unix:${XDG_RUNTIME_DIR}/kitty-omp
 ```
 
-Danach Kitty einmal neu starten; erst dann bekommt OMP `KITTY_LISTEN_ON`. Ohne die Optionen fallen Leads auf WezTerm bzw. OS-Terminals zurück.
+Danach Kitty einmal neu starten; erst dann bekommt OMP `KITTY_LISTEN_ON`. Danach WezTerm, dann OS-Terminals.
+
+Ein laufender OMP-Prozess erkennt seinen Host selbst (`detectHost` in `terminal.ts`): `KITTY_WINDOW_ID` → Kitty, `WEZTERM_PANE` → WezTerm, `ORCA_TERMINAL_HANDLE` oder `TERM_PROGRAM=Orca` → Orca-Tab, `ORCA_STRUCTURED_SESSION`/`ORCA_AGENT_SESSION_ID` → Orca-Chat, sonst OS-Terminal. Ein gesetzter `ADA_PANE_KIND` (Spawn-Tag) gewinnt dagegen. Orca wird nur aus einem Orca-Host als Spawn-Ziel angeboten — ein fremdes Terminal mit Orca-CLI im `PATH` spawnt weiter in Kitty/WezTerm. Ein von Hand gestarteter Lead in einem Orca-Tab oder Kitty-Fenster registriert seine Pane-ID damit selbst und ist ohne Spawn-Tag `close`-/`restart`-fähig.
 
 ## Tool-API
 
@@ -39,12 +43,12 @@ Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakte
 | `send` | `to`, `text` | IRC-Nachricht an Lead/Master; `to:"all"` nur Master (an alle lebenden Nicht-Master) |
 | `wait` | `from?`, `timeoutMs?` | Blockiert auf die nächste Bus-Nachricht, optional nur von einem Absender (Default 60000 ms) |
 | `read` | `target`, `lines?` | Letzte Assistant-Textnachricht aus der Session-JSONL des Leads, letzte `lines` Zeilen (Default 40) |
-| `close` | `target` | Fenster per `kitty @ close-window` bzw. Pane per `wezterm cli kill-pane` (je nach aufgezeichnetem `paneKind`), danach `SIGTERM` per PID (omp kann beides überleben); Register wird als beendet markiert |
-| `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten: `/exit` per `send-text`, warten auf das PID-Ende, dann `omp --resume <sessionFile>` in die Shell; ohne Pane-ID Fallback `close` + neues Fenster |
+| `close` | `target` | Tab per `orca terminal close`, Fenster per `kitty @ close-window` bzw. Pane per `wezterm cli kill-pane` (je nach aufgezeichnetem `paneKind`), danach `SIGTERM` per PID (omp kann beides überleben); Register wird als beendet markiert |
+| `restart` | `target`, `cwd?` | OMP in derselben Pane neu starten: `/exit` per `terminal send`/`send-text`, warten auf das PID-Ende, dann `omp --resume <sessionFile>` in die Shell; ohne Pane-ID Fallback `close` + neues Fenster |
 | `resume` | `name`, `cwd?` | Startet den Lead in neuem Fenster mit `omp --resume <sessionFile>` und sendet den Continuation-Prompt; `cwd` default: gespeichertes `cwd` |
 | `status` | `target?` | Health je Lead: Status, Heartbeat-Alter, Inbox-Größe, Session-Größe, letzte Zeile, Warnungen (stale, dead, volle Inbox) |
 | `interrupt` | `target` | Bricht den laufenden Turn ab: Bus-Nachricht `kind:"interrupt"`, die Lead-Extension ruft `ctx.abort()`; Session bleibt |
-| `tail` | `target`, `lines?`, `source?` (`session`\|`pane`) | Letzte Session-Events als `role: text` oder den sichtbaren Fenster-/Pane-Text per `kitty @ get-text` bzw. `wezterm cli get-text` |
+| `tail` | `target`, `lines?`, `source?` (`session`\|`pane`) | Letzte Session-Events als `role: text` oder den sichtbaren Fenster-/Pane-Text per `orca terminal read --screen`, `kitty @ get-text` bzw. `wezterm cli get-text` |
 | `pause`/`unpause` | `target` | Hält die Bus-Zustellung an bzw. gibt sie frei; Nachrichten bleiben in der Inbox |
 
 ## Beispiele
@@ -95,9 +99,10 @@ Am terminalen `agent_end` (nicht `willContinue`/`awaitingAsyncWork`) sendet ein 
 | `ADA_ROLE` | Rolle; von `spawn` gesetzt (`lead`, per `role?` überschreibbar). Der Master hat keine `ADA_ROLE` |
 | `ADA_AGENT_NAME` | Registername; Default für den Master `master-######` (sechsstellig, aus der Session-Datei abgeleitet, Anzeige `#######`), für einen Lead `lead`. Ein expliziter Wert ≠ `master` gewinnt |
 | `ADA_MASTER` | Name des Masters (`master-######`); Ziel des Auto-Notify, wird an Leads vererbt. Ein Lead darf nur diesen Master adressieren |
-| `ADA_PANE_KIND` | `kitty` oder `wezterm`; vom Spawn gesetzt. Bestimmt, welches Terminal den aufgezeichneten `paneId` steuert |
+| `ADA_PANE_KIND` | `orca`, `kitty` oder `wezterm`; vom Spawn gesetzt. Ohne Tag erkennt der Lead seinen Host selbst (`detectHost`). Bestimmt, welches Terminal den aufgezeichneten `paneId` steuert |
 | `KITTY_WINDOW_ID` | Fenster-ID des Kitty-Leads; landet mit `paneKind: "kitty"` im Register |
 | `WEZTERM_PANE` | Pane-ID des WezTerm-Leads; landet mit `paneKind: "wezterm"` im Register |
+| `ORCA_TERMINAL_HANDLE` | Tab-Handle des Orca-Leads (`term_…`); landet mit `paneKind: "orca"` im Register |
 | `PI_CODING_AGENT_DIR` | Bus-Wurzel, Default `~/.omp/agent` |
 
 Namenskollision: Ein Lead registriert sich bei belegtem Wunschnamen als `<name>-<pid>`. Master-Namen (`master`, `master-######`) sind für Leads reserviert.
@@ -127,11 +132,11 @@ Deckt Dateibus (Register, Nachrichten, Präfix-Auflösung, Warten), Terminal-arg
 bun e2e.ts
 ```
 
-Öffnet genau ein sichtbares Kitty-Fenster mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, startet den Lead per `restart` im selben Fenster neu (gleiche Fenster-ID, neue PID), schließt das Fenster, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis und Fenster selbst auf. Gemessen auf dieser Box: Registrierung nach 2–3 s, Antwort `TERMOK` 0,8–2,4 s nach dem Senden, Restart 1,25 s, gesamter Lauf ~10 s.
+Öffnet genau einen sichtbaren Terminal-Tab (Orca zuerst; Kitty/WezTerm als Fallback) mit einem interaktiven Lead aus diesem Checkout (`omp -e ./index.ts`), wartet auf die Registrierung, schickt eine Bus-Nachricht, wartet auf den Auto-Notify mit `TERMOK`, liest die Session-JSONL, startet den Lead per `restart` im selben Tab neu (gleiche Pane-ID, neue PID), schließt den Tab, startet denselben Lead per `--resume` erneut und schließt ihn wieder. Der Lauf räumt Register, Postfächer, Session-Verzeichnis, `.e2e-<pid>` und Tabs selbst auf. Gemessen auf dieser Box, Orca 1.4.283, drei Läufe: Spawn 434–511 ms, Registrierung innerhalb 2 s, Antwort `TERMOK` 1,61–3,22 s nach dem Senden, Restart 2,53–3,14 s, Resume 1,43–1,49 s, gesamter Lauf 11,75–12,97 s.
 
 ## Grenzen
 
-- Reihenfolge: Kitty-Remote-Control (Default), `wezterm cli spawn`, `setsid -f wezterm start`, `xdg-terminal-exec`, `gnome-terminal`. Kitty braucht `allow_remote_control socket-only` und `listen_on unix:${XDG_RUNTIME_DIR}/kitty-omp` in `kitty.conf`; ohne Socket (`KITTY_LISTEN_ON`) wird Kitty übersprungen. Nach einer Änderung an `kitty.conf` muss die Kitty-Instanz neu starten.
-- Jedes Fenster läuft `sh -c '<omp>; exec sh'`, damit `restart` nach `/exit` wieder OMP starten kann. Der Spawn setzt `ADA_PANE_KIND`; der Lead schreibt `paneId` + `paneKind` ins Register, und nur der passende Backend darf dieses Fenster schließen, neu starten oder auslesen (Kitty- und WezTerm-IDs kollidieren sonst).
+- Reihenfolge: `orca terminal create` (Default; braucht laufende Orca-App und registrierten Workspace), Kitty-Remote-Control, `wezterm cli spawn`, `setsid -f wezterm start`, `xdg-terminal-exec`, `gnome-terminal`. Kitty braucht `allow_remote_control socket-only` und `listen_on unix:${XDG_RUNTIME_DIR}/kitty-omp` in `kitty.conf`; ohne Socket (`KITTY_LISTEN_ON`) wird Kitty übersprungen. Nach einer Änderung an `kitty.conf` muss die Kitty-Instanz neu starten.
+- Kitty- und WezTerm-Fenster laufen `sh -c '<omp>; exec sh'`, damit `restart` nach `/exit` wieder OMP starten kann; Orca tippt `--command` in seine Login-Shell, dort genügt derselbe Befehl ohne Wrapper. Der Spawn setzt `ADA_PANE_KIND`; der Lead schreibt `paneId` + `paneKind` ins Register, und nur der passende Backend darf dieses Fenster schließen, neu starten oder auslesen (Orca-, Kitty- und WezTerm-IDs kollidieren sonst).
 - Das Terminal erbt die Env des Terminal-Servers, nicht die der Master-Session; env-basierte API-Keys müssen dort stehen. Der Lead startet mit dem absoluten Pfad des laufenden OMP-Binaries (`process.execPath`), damit eine PATH des Terminal-Servers ohne `~/.local/bin` nicht ins Leere läuft. `spawn`/`resume` setzen die Bus-Wurzel (`PI_CODING_AGENT_DIR`) deshalb explizit auf die des Masters; zwei unabhängige Master in verschiedenen Profilen sehen sich trotzdem nicht.
 - `wezterm start` und die OS-Default-Terminals liefern keine Pane-ID; dort geht `close` über die PID und `restart` über `close` + neues Fenster.

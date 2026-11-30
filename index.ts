@@ -31,7 +31,22 @@ import {
 	writeEntry,
 } from "./bus";
 import { capLine, lastAssistantLine, readSessionTail, readSessionText, tailLines } from "./session";
-import { closeLead, detectTerminals, paneText, restartLead, spawnLead } from "./terminal";
+import {
+	type PaneKind,
+	closeLead,
+	detectTerminals,
+	hostPaneKind,
+	paneText,
+	restartLead,
+	spawnLead,
+} from "./terminal";
+
+/** Env var a spawned lead reads its own terminal id from, per backend. */
+const PANE_ENV: Record<PaneKind, string> = {
+	orca: "ORCA_TERMINAL_HANDLE",
+	kitty: "KITTY_WINDOW_ID",
+	wezterm: "WEZTERM_PANE",
+};
 
 const ACTIONS = [
 	"list",
@@ -154,11 +169,10 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					: await claimMasterName(bus, ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`)
 				: explicit ?? "lead";
 		const name = claimName(desired, process.pid, await readEntry(bus, desired));
-		// Only set for spawned leads: tells later control which terminal owns the id.
-		const kind = env("ADA_PANE_KIND");
-		const paneKind = kind === "kitty" || kind === "wezterm" ? kind : undefined;
-		const paneId =
-			paneKind === "kitty" ? env("KITTY_WINDOW_ID") : paneKind === "wezterm" ? env("WEZTERM_PANE") : undefined;
+		// A spawn tag wins; a hand-started session detects its own terminal.
+		const tagged = env("ADA_PANE_KIND");
+		const paneKind = tagged && Object.hasOwn(PANE_ENV, tagged) ? (tagged as PaneKind) : hostPaneKind();
+		const paneId = paneKind ? env(PANE_ENV[paneKind]) : undefined;
 		await writeEntry(bus, {
 			name,
 			role,

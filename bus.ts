@@ -20,7 +20,7 @@ export interface AgentEntry {
 	pid: number;
 	paneId?: string;
 	/** Which terminal owns paneId; control commands differ. */
-	paneKind?: "kitty" | "wezterm";
+	paneKind?: "orca" | "kitty" | "wezterm";
 	sessionFile?: string;
 	master?: string;
 	startedAt: number;

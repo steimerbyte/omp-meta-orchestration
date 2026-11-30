@@ -1,10 +1,10 @@
 // Real end-to-end proof: bun e2e.ts
-// Opens ONE kitty window with an interactive OMP lead loaded from this
-// checkout, lets it register, sends it a bus message, waits for the auto-notify,
-// reads its session JSONL, then closes the window and removes its test entries.
+// Opens ONE visible terminal tab with an interactive OMP lead loaded from this
+// checkout (Orca first, then kitty/wezterm), lets it register, sends it a bus
+// message, waits for the auto-notify, reads its session JSONL, then closes the
+// tab and removes its test entries.
 
 import { mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	type AgentEntry,
@@ -29,7 +29,9 @@ import { type PaneKind, closeLead, paneKindOf, paneText, restartLead, spawnLead 
 const bus = busDir();
 const name = `e2e-lead-${process.pid}`;
 const master = `e2e-master-${process.pid}`;
-const cwd = join(tmpdir(), `meta-e2e-${Date.now()}`);
+// Inside the checkout: Orca resolves its workspace by path containment, and the
+// finally block only ever deletes this subdirectory.
+const cwd = join(import.meta.dir, `.e2e-${process.pid}`);
 const extension = join(import.meta.dir, "index.ts");
 
 const log = (message: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${message}`);

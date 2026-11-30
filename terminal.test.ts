@@ -7,17 +7,21 @@ import {
 	type Terminals,
 	buildLaunchSpecs,
 	closeLead,
+	detectHost,
 	detectTerminals,
 	hasCommand,
+	hostPaneKind,
 	lastNumericLine,
 	launchEnv,
 	ompArgs,
 	ompCommand,
+	orcaHandle,
+	orcaTail,
 	paneKindOf,
 	restartCommand,
 } from "./terminal";
 
-const all: Terminals = { kitty: true, wezterm: true, setsid: true, xdgTerminalExec: true, gnomeTerminal: true };
+const all: Terminals = { orca: true, kitty: true, wezterm: true, setsid: true, xdgTerminalExec: true, gnomeTerminal: true };
 
 const request: LaunchRequest = {
 	name: "star-lead",
@@ -27,23 +31,40 @@ const request: LaunchRequest = {
 };
 
 describe("launch specs", () => {
-	test("kitty is preferred and carries env, omp args and the pane kind", () => {
+	test("orca is preferred and types env, omp args and the pane kind into a shell", () => {
 		const [first, second] = buildLaunchSpecs({ ...request, model: "openai/gpt-5.2" }, all);
-		expect(first?.method).toBe("kitty");
+		expect(first?.method).toBe("orca");
 		expect(first?.capture).toBe(true);
-		expect(first?.args.slice(0, 7)).toEqual(["@", "launch", "--type=os-window", "--cwd", "/work/star", "--", "sh"]);
-		const line = first?.args[8] ?? "";
+		expect(first?.cwd).toBe("/work/star");
+		expect(first?.args.slice(0, 6)).toEqual(["terminal", "create", "--worktree", "current", "--title", "star-lead"]);
+		expect(first?.args[6]).toBe("--command");
+		expect(first?.args[8]).toBe("--json");
+		const line = first?.args[7] ?? "";
+		expect(line.startsWith("cd '/work/star' && ")).toBe(true);
 		expect(line).toContain("'ADA_ROLE=lead'");
 		expect(line).toContain("'ADA_AGENT_NAME=star-lead'");
 		expect(line).toContain("'ADA_MASTER=master'");
-		expect(line).toContain("'ADA_PANE_KIND=kitty'");
+		expect(line).toContain("'ADA_PANE_KIND=orca'");
 		expect(line).toContain(`'${ompCommand()}' '--model' 'openai/gpt-5.2'`);
-		expect(line.endsWith("; exec sh")).toBe(true);
-		expect(second?.method).toBe("wezterm-cli");
+		// Orca types --command into its login shell, so there is no second shell.
+		expect(line).not.toContain("exec sh");
+		expect(second?.method).toBe("kitty");
 	});
 
-	test("wezterm mux spawns second and tags the pane kind", () => {
-		const spec = buildLaunchSpecs(request, all)[1];
+	test("kitty spawns second and carries env, omp args and the pane kind", () => {
+		const spec = buildLaunchSpecs({ ...request, model: "openai/gpt-5.2" }, all)[1];
+		expect(spec?.method).toBe("kitty");
+		expect(spec?.capture).toBe(true);
+		expect(spec?.args.slice(0, 7)).toEqual(["@", "launch", "--type=os-window", "--cwd", "/work/star", "--", "sh"]);
+		const line = spec?.args[8] ?? "";
+		expect(line).toContain("'ADA_ROLE=lead'");
+		expect(line).toContain("'ADA_AGENT_NAME=star-lead'");
+		expect(line).toContain("'ADA_PANE_KIND=kitty'");
+		expect(line.endsWith("; exec sh")).toBe(true);
+	});
+
+	test("wezterm mux spawns third and tags the pane kind", () => {
+		const spec = buildLaunchSpecs(request, all)[2];
 		expect(spec?.method).toBe("wezterm-cli");
 		expect(spec?.capture).toBe(true);
 		expect(spec?.args.slice(0, 7)).toEqual(["cli", "spawn", "--new-window", "--cwd", "/work/star", "--", "sh"]);
@@ -51,26 +72,49 @@ describe("launch specs", () => {
 	});
 
 	test("fallbacks shrink with availability", () => {
-		expect(buildLaunchSpecs(request, { ...all, kitty: false }).map(spec => spec.method)).toEqual([
+		const methods = (terminals: Terminals) => buildLaunchSpecs(request, terminals).map(spec => spec.method);
+		expect(methods(all)).toEqual([
+			"orca",
+			"kitty",
 			"wezterm-cli",
 			"wezterm-start",
 			"xdg-terminal-exec",
 			"gnome-terminal",
 		]);
-		expect(buildLaunchSpecs(request, { ...all, setsid: false }).map(spec => spec.method)).toEqual([
+		expect(methods({ ...all, orca: false })).toEqual([
+			"kitty",
+			"wezterm-cli",
+			"wezterm-start",
+			"xdg-terminal-exec",
+			"gnome-terminal",
+		]);
+		expect(methods({ ...all, kitty: false })).toEqual([
+			"orca",
+			"wezterm-cli",
+			"wezterm-start",
+			"xdg-terminal-exec",
+			"gnome-terminal",
+		]);
+		expect(methods({ ...all, setsid: false })).toEqual([
+			"orca",
 			"kitty",
 			"wezterm-cli",
 			"xdg-terminal-exec",
 			"gnome-terminal",
 		]);
-		expect(
-			buildLaunchSpecs(request, { ...all, wezterm: false }).map(spec => spec.method),
-		).toEqual(["kitty", "xdg-terminal-exec", "gnome-terminal"]);
+		expect(methods({ ...all, wezterm: false })).toEqual(["orca", "kitty", "xdg-terminal-exec", "gnome-terminal"]);
 	});
 
 	test("no terminal at all is a clear error", () => {
 		expect(() =>
-			buildLaunchSpecs(request, { kitty: false, wezterm: false, setsid: false, xdgTerminalExec: false, gnomeTerminal: false }),
+			buildLaunchSpecs(request, {
+				orca: false,
+				kitty: false,
+				wezterm: false,
+				setsid: false,
+				xdgTerminalExec: false,
+				gnomeTerminal: false,
+			}),
 		).toThrow("no terminal available");
 	});
 
@@ -110,6 +154,7 @@ describe("launch specs", () => {
 		expect(line).toContain("'ADA_AGENT_NAME=star-lead'");
 		expect(line).toContain("'KITTY_WINDOW_ID='");
 		expect(line).toContain("'WEZTERM_PANE='");
+		expect(line).toContain("'ORCA_TERMINAL_HANDLE='");
 		expect(line).not.toContain("ADA_PANE_KIND");
 		expect(line).toContain(`'${ompCommand()}'`);
 	});
@@ -121,6 +166,7 @@ describe("launch specs", () => {
 	});
 
 	test("pane kind maps spawn methods to control backends", () => {
+		expect(paneKindOf("orca")).toBe("orca");
 		expect(paneKindOf("kitty")).toBe("kitty");
 		expect(paneKindOf("wezterm-cli")).toBe("wezterm");
 		expect(paneKindOf("wezterm-start")).toBe("wezterm");
@@ -134,8 +180,56 @@ describe("helpers", () => {
 		expect(lastNumericLine("no id here")).toBeUndefined();
 	});
 
+	test("orca JSON carries the terminal handle and the rendered frame", () => {
+		expect(orcaHandle('{"ok":true,"result":{"terminal":{"handle":"term_abc"}}}')).toBe("term_abc");
+		expect(orcaHandle('{"ok":false,"error":{"code":"selector_not_found"}}')).toBeUndefined();
+		expect(orcaHandle("not json")).toBeUndefined();
+		expect(orcaTail('{"result":{"terminal":{"tail":["one","two"]}}}')).toBe("one\ntwo");
+		expect(orcaTail('{"result":{}}')).toBeUndefined();
+	});
+
+	test("orca is a spawn target only inside Orca", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "meta-term-"));
+		try {
+			await writeFile(join(dir, "orca"), "#!/bin/sh\n");
+			await chmod(join(dir, "orca"), 0o755);
+			expect(detectTerminals({ PATH: dir, ORCA_AGENT_SESSION_ID: "s" }).orca).toBe(true);
+			expect(detectTerminals({ PATH: dir, ORCA_TERMINAL_HANDLE: "term_a" }).orca).toBe(true);
+			// A foreign terminal with the CLI on PATH is not an Orca host.
+			expect(detectTerminals({ PATH: dir }).orca).toBe(false);
+			expect(detectTerminals({ PATH: dir, KITTY_WINDOW_ID: "1" }).orca).toBe(false);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("host detection prefers the innermost terminal", () => {
+		expect(detectHost({})).toBe("terminal");
+		expect(detectHost({ ORCA_STRUCTURED_SESSION: "1" })).toBe("orca-chat");
+		expect(detectHost({ ORCA_AGENT_SESSION_ID: "s" })).toBe("orca-chat");
+		expect(detectHost({ ORCA_TERMINAL_HANDLE: "term_a", ORCA_AGENT_SESSION_ID: "s" })).toBe("orca-terminal");
+		expect(detectHost({ TERM_PROGRAM: "Orca" })).toBe("orca-terminal");
+		expect(detectHost({ KITTY_WINDOW_ID: "1", ORCA_TERMINAL_HANDLE: "term_a" })).toBe("kitty");
+		expect(detectHost({ WEZTERM_PANE: "3" })).toBe("wezterm");
+	});
+
+	test("host pane kinds come only from a controllable terminal", () => {
+		expect(hostPaneKind({ ORCA_TERMINAL_HANDLE: "term_a" })).toBe("orca");
+		expect(hostPaneKind({ KITTY_WINDOW_ID: "1" })).toBe("kitty");
+		expect(hostPaneKind({ WEZTERM_PANE: "3" })).toBe("wezterm");
+		expect(hostPaneKind({ ORCA_STRUCTURED_SESSION: "1" })).toBeUndefined();
+		expect(hostPaneKind({})).toBeUndefined();
+	});
+
 	test("closeLead on a dead pid is idempotent", async () => {
-		const none: Terminals = { kitty: false, wezterm: false, setsid: false, xdgTerminalExec: false, gnomeTerminal: false };
+		const none: Terminals = {
+			orca: false,
+			kitty: false,
+			wezterm: false,
+			setsid: false,
+			xdgTerminalExec: false,
+			gnomeTerminal: false,
+		};
 		expect(await closeLead({ pid: 999_999 }, none)).toBe("pid 999999 already gone");
 	});
 

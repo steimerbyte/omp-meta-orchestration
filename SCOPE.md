@@ -4,7 +4,7 @@ Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtba
 
 ## 1. Ziel
 
-- Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (Kitty bevorzugt, WezTerm als Fallback) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
+- Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (Orca als Frontend, Kitty/WezTerm als Fallback) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
 - Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
 - Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`, `status`, `interrupt`, `tail`, `pause`, `unpause`.
 
@@ -14,15 +14,15 @@ Ein Lead hat ein eigenes Kontextfenster, eine eigene Session-Datei und ein eigen
 
 - Ein RPC-Lead ist unsichtbar. Der Nutzer will ihn im Terminal sehen. Der komplette NDJSON-Wire-Client entfällt.
 - OMPs `IrcBus`/`AgentRegistry` sind **prozessglobal** ("the main session plus every subagent") — kein Cross-Process-Bus. Für Leads in verschiedenen Projekten und Prozessen braucht es einen Dateibus mit derselben Semantik.
-- `kitty @ launch --type=os-window` funktioniert aus dem OMP-Prozess, solange Kitty `allow_remote_control` + `listen_on` hat: Fenster-ID zurück. `wezterm cli spawn --new-window` bleibt als Fallback und liefert eine Pane-ID.
-- Interaktive TUI + Dateipostfach + `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` funktioniert: Nachricht im Postfach → Turn → Antwort `TERMOK`, 7,6 s inklusive 5 s Startzeit, Pane 19.
+- `orca terminal create --worktree current --command … --json` funktioniert aus dem OMP-Prozess und liefert ein Tab-Handle (`term_…`, gemessen 2026-11-30: 1,0 s im warmen Lauf); der Lead erbt `ORCA_TERMINAL_HANDLE` in seiner Shell. `terminal send` schreibt in dieselbe Shell, `terminal read --screen` liefert den gerenderten Frame, `terminal close` beendet die PTY. `kitty @ launch --type=os-window` (Fenster-ID) und `wezterm cli spawn --new-window` (Pane-ID) bleiben als Fallback.
+- Interaktive TUI + Dateipostfach + `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` funktioniert: Nachricht im Postfach → Turn → Antwort `TERMOK` 1,61–3,22 s nach dem Senden (drei Läufe, 2026-11-30, Orca 1.4.283).
 
 ## 3. Architektur
 
 ```text
 Master (Meta-Session, Tool `meta_orchestration`)
-├── kitty @ launch --type=os-window -- omp …  → Lead A (Projekt A, TUI sichtbar)
-├── kitty @ launch --type=os-window -- omp …  → Lead B (Projekt B, TUI sichtbar)
+├── orca terminal create --command '… omp …'   → Lead A (Projekt A, TUI sichtbar)
+├── orca terminal create --command '… omp …'   → Lead B (Projekt B, TUI sichtbar)
 └── Dateibus  ~/.omp/agent/irc/
       agents/<name>.json     Register: role, project, cwd, pid, paneId, sessionFile, heartbeat
       inbox/<name>/*.json    Nachrichten: id, from, to, body, ts, broadcast?
@@ -38,19 +38,20 @@ Master (Meta-Session, Tool `meta_orchestration`)
 
 Reihenfolge, erster Treffer gewinnt:
 
-1. `kitty @ launch --type=os-window --cwd <cwd> -- sh -c 'cd <cwd> && env … omp …; exec sh'` → Fenster-ID (Default; braucht `allow_remote_control` + `listen_on`).
-2. `wezterm cli spawn --new-window --cwd <cwd> -- sh -c '…'` → Pane-ID.
-3. `setsid -f wezterm start --cwd <cwd> -- sh -c '…'` (neues GUI-Fenster, keine Pane-ID).
-4. `xdg-terminal-exec sh -c '…'` (XDG-Spec; auf diesem System nicht installiert).
-5. `gnome-terminal --working-directory=<cwd> -- sh -c '…'` (nicht installiert).
+1. `orca terminal create --worktree current --command '…' --json` → Tab-Handle `term_…` (Default; braucht laufende Orca-App und registrierten Workspace, sonst `selector_not_found`).
+2. `kitty @ launch --type=os-window --cwd <cwd> -- sh -c 'cd <cwd> && env … omp …; exec sh'` → Fenster-ID (braucht `allow_remote_control` + `listen_on`).
+3. `wezterm cli spawn --new-window --cwd <cwd> -- sh -c '…'` → Pane-ID.
+4. `setsid -f wezterm start --cwd <cwd> -- sh -c '…'` (neues GUI-Fenster, keine Pane-ID).
+5. `xdg-terminal-exec sh -c '…'` (XDG-Spec; auf diesem System nicht installiert).
+6. `gnome-terminal --working-directory=<cwd> -- sh -c '…'` (nicht installiert).
 
-Der Spawn setzt `ADA_PANE_KIND`; der Lead schreibt `paneId` + `paneKind` ins Register. `close`, `restart` und `tail --source pane` benutzen nur den passenden Backend — `kitty @ close-window/send-text/get-text` bzw. `wezterm cli kill-pane/send-text/get-text`. Fremde IDs werden nie angefasst, weil Kitty-Fenster- und WezTerm-Pane-IDs kollidieren können.
+Der Spawn setzt `ADA_PANE_KIND`; der Lead schreibt `paneId` + `paneKind` ins Register (Orca liest `ORCA_TERMINAL_HANDLE`, Kitty `KITTY_WINDOW_ID`, WezTerm `WEZTERM_PANE`). Fehlt der Spawn-Tag, erkennt eine Session ihren Host selbst (`detectHost`): Kitty/WezTerm über ihre Pane-IDs, Orca-Tab über `ORCA_TERMINAL_HANDLE`/`TERM_PROGRAM=Orca`, Orca-Chat über `ORCA_STRUCTURED_SESSION`/`ORCA_AGENT_SESSION_ID`. Orca ist nur aus einem Orca-Host ein Spawn-Ziel; ein fremdes Terminal mit CLI im `PATH` bleibt bei Kitty/WezTerm. `close`, `restart` und `tail --source pane` benutzen nur den passenden Backend — `orca terminal close/send/read` bzw. `kitty @ close-window/send-text/get-text` bzw. `wezterm cli kill-pane/send-text/get-text`. Fremde IDs werden nie angefasst, weil Orca-, Kitty- und WezTerm-IDs kollidieren können.
 
 `close`: passendes Fenster/Pane killen; ohne ID `kill <pid>`.
 `restart`: `send-text /exit`, auf das PID-Ende warten, dann `send-text 'env … omp --resume <sessionFile>'`; ohne ID `close` + neues Fenster.
 `resume`: neues Fenster mit `omp --resume <sessionFile>`.
 
-Warum diese Reihenfolge: Kitty ist das aktuelle Terminal und damit der Default; WezTerm bleibt vollständig unterstützt; `xdg-terminal-exec` und `gnome-terminal` fehlen auf diesem System.
+Warum diese Reihenfolge: Orca ist das aktuelle Frontend und damit der Default; Kitty und WezTerm bleiben vollständig unterstützt; `xdg-terminal-exec` und `gnome-terminal` fehlen auf diesem System.
 
 ## 5. Tool-API
 
@@ -106,7 +107,7 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 
 | Fall | Verhalten |
 |---|---|
-| Kitty ohne Socket / kein Terminal erreichbar | Kitty wird übersprungen; sonst Fallback-Kette; ohne Terminal-Strategie klarer Fehler |
+| Orca ohne registrierten Workspace (`selector_not_found`), Kitty ohne Socket, kein Terminal erreichbar | Der jeweilige Versuch wird übersprungen; sonst Fallback-Kette; ohne Terminal-Strategie klarer Fehler |
 | Lead stirbt | Heartbeat stale + PID tot ⇒ `dead` in `list`; `close` räumt Pane ab |
 | doppelter Name | Fehler; `list` zeigt den lebenden Eintrag |
 | `send` an unbekannten Namen | Fehler; an bekannten toten Lead Fehler mit `resume`-Hinweis |
@@ -117,8 +118,8 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 ## 10. Tests & Abnahme
 
 - **Unit** (ohne Modell, ohne Terminal): Register lesen/schreiben, Nachrichten-JSON, Präfix-Auflösung, Terminal-Kommandoaufbau, JSONL-Parser, Subagent-Guard, Notify-Suppression.
-- **E2E**: `spawn` öffnet ein Fenster, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `restart` startet OMP im selben Fenster neu (gleiche Fenster-ID, neue PID); `close` killt das Fenster; `resume` lädt die Session.
-- **Beweis-Messung**: interaktive TUI + Dateibus + Antwort `TERMOK` in 7,6 s (5 s Start enthalten), Pane 19.
+- **E2E**: `spawn` öffnet ein Fenster, `hello` kommt an; `send` weckt den Lead, Antwort per Notify/`read`; zwei Leads in verschiedenen `cwd` senden sich gegenseitig; `restart` startet OMP im selben Tab neu (gleiche Pane-ID, neue PID); `close` killt den Tab; `resume` lädt die Session.
+- **Beweis-Messung**: `bun e2e.ts` mit Orca 1.4.283, drei Läufe: Spawn 434–511 ms, `TERMOK` 1,61–3,22 s nach dem Senden, Restart gleiche Pane-ID in 2,53–3,14 s, Resume 1,43–1,49 s, gesamter Lauf 11,75–12,97 s.
 - **Abnahme**: alle Aktionen funktionieren; Subagent kann nicht senden; Master sieht nach Neustart die laufenden Leads.
 
 ## 11. Meilensteine
@@ -130,7 +131,7 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 
 ## 12. Risiken
 
-- **Kitty-Remote-Control** (`allow_remote_control` + `listen_on`) bzw. **WezTerm-Server** muss laufen; sonst greift der Fallback (andere Flag-Syntax, nicht alle Pfade getestet).
+- **Orca-App** muss laufen und der `cwd` ein registrierter Workspace sein (`orca repo add <path>`); sonst greift der Fallback. **Kitty-Remote-Control** (`allow_remote_control` + `listen_on`) bzw. **WezTerm-Server** muss laufen; sonst greift der nächste Fallback (andere Flag-Syntax, nicht alle Pfade getestet).
 - **Dateibus** ist at-least-once und hat kein Ordering über Prozesse außer `ts`/`id`.
 - **Agent-Dir global**: Unterschiedliche `PI_CODING_AGENT_DIR`-Profile sehen sich nicht.
 - **`sendMessage`-Wake** ist in einer interaktiven TUI bewiesen, aber nicht unter paralleler Last mit mehreren Leads gemessen.
