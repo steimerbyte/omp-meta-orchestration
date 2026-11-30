@@ -20,7 +20,15 @@ In Orca als eigener Tab:
 orca terminal create --worktree current --title master --command "env ADA_ROLE=master omp"
 ```
 
-Jede OMP-Session ohne `ADA_ROLE` ist ein Peer. Ein zweiter Prozess mit `ADA_ROLE=master` erkennt den lebenden Master im Register und wird selbst Peer; die Rolle wird nie geteilt.
+Dauerhaft als Orca-Bot: Bot `ADA` mit Agent `omp` anlegen, dann in seinem Home eine leere Datei `MASTER` ablegen:
+
+```bash
+touch ~/.orca/bots/ada/MASTER
+```
+
+Sein OMP-Prozess startet mit `cwd = ~/.orca/bots/ada` und wird beim nächsten Sessionstart Master; ohne die Datei bleibt er Peer. `ADA_ROLE` gewinnt gegen den Marker.
+
+Jede OMP-Session ohne `ADA_ROLE` und ohne `MASTER`-Marker ist ein Peer. Ein zweiter Prozess mit Master-Rolle erkennt den lebenden Master im Register und wird selbst Peer; die Rolle wird nie geteilt.
 
 Jede beteiligte OMP-Instanz muss das Plugin geladen haben — Master und jeder Lead. Ohne die Extension schreibt ein Lead keinen Registereintrag und pollt kein Postfach.
 

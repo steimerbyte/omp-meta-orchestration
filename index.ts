@@ -4,7 +4,7 @@
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { stat } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
 	type AgentEntry,
 	type BusMessage,
@@ -127,6 +127,12 @@ export function checkTool(
 	return undefined;
 }
 
+/** A folder with a MASTER file makes its OMP session the master — e.g. an Orca bot home. */
+export async function hasMasterMarker(cwd: string): Promise<boolean> {
+	const info = await stat(join(cwd, "MASTER")).catch(() => undefined);
+	return info?.isFile() ?? false;
+}
+
 /** One master per bus: a second ADA_ROLE=master becomes a peer instead of splitting the role. */
 export function effectiveRole(
 	requested: string,
@@ -190,7 +196,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		if (self) return self;
 		const bus = busDir();
 		const seed = ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`;
-		const requested = env("ADA_ROLE") ?? "peer";
+		const requested = env("ADA_ROLE") ?? ((await hasMasterMarker(ctx.cwd)) ? "master" : "peer");
 		const explicit = env("ADA_AGENT_NAME");
 		const { role, otherMaster } = effectiveRole(
 			requested,

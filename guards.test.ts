@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentEntry } from "./bus";
 import {
 	checkControlTarget,
@@ -6,6 +9,7 @@ import {
 	checkSpawnName,
 	checkTool,
 	effectiveRole,
+	hasMasterMarker,
 	masterRecipient,
 } from "./index";
 
@@ -99,6 +103,19 @@ describe("effective role", () => {
 		expect(effectiveRole("master", [other], 4242).role).toBe("master");
 		expect(effectiveRole("peer", [other], process.pid).role).toBe("peer");
 		expect(effectiveRole("lead", [], process.pid).role).toBe("lead");
+	});
+});
+
+describe("master marker", () => {
+	test("a MASTER file in the cwd marks the session as master", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "omp-master-"));
+		try {
+			expect(await hasMasterMarker(dir)).toBe(false);
+			await writeFile(join(dir, "MASTER"), "");
+			expect(await hasMasterMarker(dir)).toBe(true);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });
 
