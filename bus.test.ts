@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	agentStatus,
-	claimMasterName,
+	claimIdName,
 	claimName,
 	clearPaused,
 	inboxDir,
@@ -84,23 +84,29 @@ describe("register", () => {
 	});
 });
 
-describe("master ids", () => {
+describe("role ids", () => {
 	test("six digits, stable per session, never reused by another session", async () => {
 		const bus = await newBus();
 		const seed = "/sessions/one.jsonl";
-		const first = await claimMasterName(bus, seed);
+		const first = await claimIdName(bus, "master", seed);
 		expect(first).toMatch(/^master-\d{6}$/);
 		expect(first).toBe(`master-${masterId(seed)}`);
 
 		// Resume: the same sessionFile keeps the id.
 		await writeEntry(bus, entry(first, { role: "master", sessionFile: seed, pid: 999_999, endedAt: 5 }));
-		expect(await claimMasterName(bus, seed)).toBe(first);
+		expect(await claimIdName(bus, "master", seed)).toBe(first);
 
 		// A foreign session (even dead) never inherits the id.
 		await writeEntry(bus, entry(first, { role: "master", sessionFile: "/sessions/other.jsonl", pid: 999_999 }));
-		const next = await claimMasterName(bus, seed);
+		const next = await claimIdName(bus, "master", seed);
 		expect(next).toMatch(/^master-\d{6}$/);
 		expect(next).not.toBe(first);
+	});
+
+	test("peers use their own prefix on the same hash slot", async () => {
+		const bus = await newBus();
+		const seed = "/sessions/peer.jsonl";
+		expect(await claimIdName(bus, "peer", seed)).toBe(`peer-${masterId(seed)}`);
 	});
 });
 

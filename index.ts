@@ -10,13 +10,15 @@ import {
 	type BusMessage,
 	HEARTBEAT_MS,
 	MASTER_NAME,
+	PEER_NAME,
 	POLL_MS,
 	agentDir,
 	agentStatus,
 	busDir,
-	claimMasterName,
+	claimIdName,
 	claimName,
 	listEntries,
+	liveMasters,
 	clearPaused,
 	messageCount,
 	pendingMessages,
@@ -92,6 +94,7 @@ const ACTION_GLYPHS: Record<string, string> = {
 const ROLE_GLYPHS: Record<string, string> = {
 	master: "♛", // U+265B, safe in every font
 	lead: "\u{F0C0}", // users
+	peer: "\u{F007}", // user
 };
 
 const render = (details: unknown, text: string) => ({ content: [{ type: "text" as const, text }], details });
@@ -103,25 +106,51 @@ interface Self {
 	master?: string;
 }
 
+export const SUBAGENT_DENIED =
+	"meta_orchestration is main-session only; subagents cannot orchestrate leads";
+
 /**
  * Guards are pure so they are testable: subagents never touch the bus, and a
- * lead may message but not create, close or resume other agents.
+ * non-master may message but not create, close or resume other agents.
  */
 export function checkTool(
 	action: string,
 	agentKind: string,
-	options: { isLead: boolean; to?: string },
+	options: { role: string; to?: string },
 ): string | undefined {
-	if (agentKind !== "main") return "meta_orchestration is main-session only; subagents cannot orchestrate leads";
-	if (!options.isLead) return undefined;
-	if (["spawn", "resume", "close", "restart", "interrupt", "pause", "unpause"].includes(action)) return `a lead cannot ${action} other agents`;
+	if (agentKind !== "main") return SUBAGENT_DENIED;
+	if (options.role === "master") return undefined;
+	if (["spawn", "resume", "close", "restart", "interrupt", "pause", "unpause"].includes(action)) {
+		return `a ${options.role} cannot ${action} other agents`;
+	}
 	if (action === "send" && options.to === "all") return "only the master can broadcast to all";
 	return undefined;
 }
 
-/** A lead writing to "master" means its own master, never another one. */
-export function leadRecipient(to: string, ownMaster: string | undefined): string {
-	return to === "master" && ownMaster ? ownMaster : to;
+/** One master per bus: a second ADA_ROLE=master becomes a peer instead of splitting the role. */
+export function effectiveRole(
+	requested: string,
+	liveMasters_: AgentEntry[],
+	pid: number,
+): { role: string; otherMaster?: AgentEntry } {
+	const otherMaster = requested === "master" ? liveMasters_.find(entry => entry.pid !== pid) : undefined;
+	return { role: otherMaster ? "peer" : requested, otherMaster };
+}
+
+/** Only spawned workers are controlled; a peer is the user's own session. */
+export function checkControlTarget(name: string, role: string): string | undefined {
+	if (role !== "master" && role !== "peer") return undefined;
+	return `"${name}" is a ${role}, not a spawned lead; control it from its own session`;
+}
+
+/** "master" means the own master for a lead, the one live master for a peer. */
+export function masterRecipient(to: string, ownMaster: string | undefined, entries: AgentEntry[]): string {
+	if (to !== "master") return to;
+	if (ownMaster) return ownMaster;
+	const live = liveMasters(entries);
+	if (live.length === 1) return live[0]!.name;
+	if (live.length === 0) throw new Error("no live master on this bus; start one with ADA_ROLE=master");
+	throw new Error(`"master" is ambiguous: ${live.map(entry => entry.name).join(", ")}`);
 }
 
 export function checkLeadMessage(
@@ -134,7 +163,7 @@ export function checkLeadMessage(
 
 export function checkSpawnName(name: string, masterName: string): string | undefined {
 	if (!NAME_PATTERN.test(name)) return `invalid lead name "${name}"`;
-	if (MASTER_NAME.test(name)) return `"${name}" is reserved for masters`;
+	if (MASTER_NAME.test(name) || PEER_NAME.test(name)) return `"${name}" is reserved for master and peer ids`;
 	if (name === masterName) return "cannot spawn a lead with the master's own name";
 	return undefined;
 }
@@ -160,14 +189,23 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 	}): Promise<Self> {
 		if (self) return self;
 		const bus = busDir();
-		const role = env("ADA_ROLE") ?? "master";
+		const seed = ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`;
+		const requested = env("ADA_ROLE") ?? "peer";
 		const explicit = env("ADA_AGENT_NAME");
+		const { role, otherMaster } = effectiveRole(
+			requested,
+			liveMasters(await listEntries(bus)),
+			process.pid,
+		);
+		if (otherMaster) warn(`master ${otherMaster.name} is running; this session is a peer`);
 		const desired =
 			role === "master"
 				? explicit && explicit !== "master"
 					? explicit
-					: await claimMasterName(bus, ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`)
-				: explicit ?? "lead";
+					: await claimIdName(bus, "master", seed)
+				: role === "peer"
+					? explicit ?? (await claimIdName(bus, "peer", seed))
+					: explicit ?? "lead";
 		const name = claimName(desired, process.pid, await readEntry(bus, desired));
 		// A spawn tag wins; a hand-started session detects its own terminal.
 		const tagged = env("ADA_PANE_KIND");
@@ -252,7 +290,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 				const label =
 					me.role === "master"
 						? me.name.replace(/^master-(\d{6})$/, "master #$1")
-						: `lead: ${me.name}`;
+						: `${me.role}: ${me.name}`;
 				ctx.ui.setStatus("meta-role", `${ROLE_GLYPHS[me.role] ?? ""} ${label}`);
 			}
 			startHeartbeat(me);
@@ -306,6 +344,12 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		return absolute;
 	};
 
+	const controllable = (entry: AgentEntry): AgentEntry => {
+		const denied = checkControlTarget(entry.name, entry.role);
+		if (denied) throw new Error(denied);
+		return entry;
+	};
+
 	const parameters = z.object({
 		action: z.enum([...ACTIONS]).describe("Operation to run"),
 		name: z.string().optional().describe("spawn/resume: lead name"),
@@ -329,7 +373,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		name: "meta_orchestration",
 		label: "Meta-Orchestration",
 		description:
-			"Meta-orchestration: spawn OMP leads as visible terminal windows and exchange messages over a file-based IRC bus. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause. Leads have their own context, session file and terminal. This is not for task subagents. Each master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
+			"Meta-orchestration: one master session spawns visible OMP leads and steers them over a file-based IRC bus. Start exactly one master with ADA_ROLE=master; every other main session is a peer that can list, send, read, status and tail but not spawn or close. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause. Leads have their own context, session file and terminal. This is not for task subagents. The master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
 		approval: "exec",
 		loadMode: "essential",
 		parameters,
@@ -347,10 +391,10 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 			return { render: () => shown.map(line => theme.fg("muted", line)) };
 		},
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const isLead = Boolean(env("ADA_ROLE"));
-			const denied = checkTool(params.action, ctx.agent.kind, { isLead, to: params.to });
-			if (denied) throw new Error(denied);
+			if (ctx.agent.kind !== "main") throw new Error(SUBAGENT_DENIED);
 			const me = await ensureSelf(ctx);
+			const denied = checkTool(params.action, ctx.agent.kind, { role: me.role, to: params.to });
+			if (denied) throw new Error(denied);
 
 			switch (params.action) {
 				case "list": {
@@ -378,6 +422,8 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					const name = need(params.name, "spawn needs a name");
 					const deniedName = checkSpawnName(name, me.name);
 					if (deniedName) throw new Error(deniedName);
+					const role = params.role ?? "lead";
+					if (role === "master") throw new Error("masters are started by hand with ADA_ROLE=master, not spawned");
 					const cwd = await requireDir(need(params.cwd, "spawn needs cwd"));
 					const existing = await readEntry(me.bus, name);
 					if (existing && agentStatus(existing) === "alive") {
@@ -387,7 +433,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 						name,
 						cwd,
 						master: me.name,
-						role: params.role ?? "lead",
+						role,
 						model: params.model,
 						agentDir: agentDir(),
 						extension: env("META_ORCHESTRATION_EXTENSION"),
@@ -435,7 +481,11 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					const entries = await listEntries(me.bus);
 					if (to === "all") {
 						const targets = entries.filter(
-							entry => entry.name !== me.name && entry.role !== "master" && agentStatus(entry) === "alive",
+							entry =>
+								entry.name !== me.name &&
+								entry.role !== "master" &&
+								entry.role !== "peer" &&
+								agentStatus(entry) === "alive",
 						);
 						if (targets.length === 0) throw new Error("no live leads to broadcast to");
 						for (const target of targets) {
@@ -446,9 +496,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 							`\u{F0A1} broadcast → ${targets.map(target => target.name).join(", ")}`,
 						);
 					}
-					const recipient = isLead ? leadRecipient(to, me.master) : to;
+					const recipient = masterRecipient(to, me.master, entries);
 					const entry = mustResolve(entries, recipient);
-					if (isLead) {
+					if (me.master) {
 						const foreign = checkLeadMessage(entry, me.master);
 						if (foreign) throw new Error(foreign);
 					}
@@ -490,7 +540,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 				}
 
 				case "close": {
-					const entry = mustResolve(await listEntries(me.bus), need(params.target, "close needs a target"));
+					const entry = controllable(
+						mustResolve(await listEntries(me.bus), need(params.target, "close needs a target")),
+					);
 					if (entry.name === me.name) throw new Error("refusing to close the calling session");
 					const how = await closeLead(
 						{ paneId: entry.paneId, paneKind: entry.paneKind, pid: entry.pid },
@@ -502,14 +554,16 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 				}
 
 				case "restart": {
-					const entry = mustResolve(await listEntries(me.bus), need(params.target, "restart needs a target"));
+					const entry = controllable(
+						mustResolve(await listEntries(me.bus), need(params.target, "restart needs a target")),
+					);
 					if (entry.name === me.name) throw new Error("refusing to restart the calling session");
 					const cwd = await requireDir(params.cwd ?? entry.cwd);
 					const request = {
 						name: entry.name,
 						cwd,
 						master: me.name,
-						role: entry.role === "master" ? "master" : entry.role,
+						role: entry.role,
 						sessionFile: entry.sessionFile,
 						agentDir: agentDir(),
 						extension: env("META_ORCHESTRATION_EXTENSION"),
@@ -533,7 +587,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 
 				case "resume": {
 					const name = need(params.name, "resume needs a name");
-					const entry = mustResolve(await listEntries(me.bus), name);
+					const entry = controllable(mustResolve(await listEntries(me.bus), name));
 					if (agentStatus(entry) === "alive") throw new Error(`agent "${entry.name}" is still running (pid ${entry.pid})`);
 					if (!entry.sessionFile) throw new Error(`no session file recorded for "${entry.name}"`);
 					const cwd = await requireDir(params.cwd ?? entry.cwd);
@@ -541,7 +595,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 						name: entry.name,
 						cwd,
 						master: me.name,
-						role: entry.role === "master" ? "master" : entry.role,
+						role: entry.role,
 						sessionFile: entry.sessionFile,
 						agentDir: agentDir(),
 						extension: env("META_ORCHESTRATION_EXTENSION"),
@@ -599,7 +653,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 				}
 
 				case "interrupt": {
-					const entry = mustResolve(await listEntries(me.bus), need(params.target, "interrupt needs a target"));
+					const entry = controllable(
+						mustResolve(await listEntries(me.bus), need(params.target, "interrupt needs a target")),
+					);
 					if (entry.name === me.name) throw new Error("refusing to interrupt the calling session");
 					if (agentStatus(entry) !== "alive") throw new Error(`agent "${entry.name}" is ${agentStatus(entry)}`);
 					await postMessage(me.bus, { from: me.name, to: entry.name, body: `interrupt from ${me.name}`, kind: "interrupt" });
@@ -623,7 +679,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 
 				case "pause":
 				case "unpause": {
-					const entry = mustResolve(await listEntries(me.bus), need(params.target, `${params.action} needs a target`));
+					const entry = controllable(
+						mustResolve(await listEntries(me.bus), need(params.target, `${params.action} needs a target`)),
+					);
 					if (entry.name === me.name) throw new Error(`refusing to ${params.action} the calling session`);
 					if (params.action === "pause") await setPaused(me.bus, entry.name, me.name);
 					else await clearPaused(me.bus, entry.name);

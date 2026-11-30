@@ -1,12 +1,26 @@
 # omp-meta-orchestration
 
-Ein Master spawnt sichtbare OMP-Leads in eigenen Terminal-Fenstern (eigener Kontext, eigene Session-Datei) und spricht mit ihnen über einen prozessübergreifenden Dateibus. Ausdrücklich **nicht** für `task`-Subagenten, kein Herdr, kein PTY-Parsing.
+Genau ein Master spawnt sichtbare OMP-Leads in eigenen Terminal-Fenstern (eigener Kontext, eigene Session-Datei) und steuert sie projektübergreifend über einen Dateibus. Jede andere OMP-Hauptsession ist ein **Peer**: Sie darf lesen und senden, aber nichts spawnen oder schließen. Ausdrücklich **nicht** für `task`-Subagenten, kein Herdr, kein PTY-Parsing.
 
 ## Installation
 
 ```bash
 omp plugin install "$HOME/workspace/omp-meta-orchestration"
 ```
+
+Der Master wird von Hand gestartet, nie gespawnt — genau einer pro Bus:
+
+```bash
+env ADA_ROLE=master omp
+```
+
+In Orca als eigener Tab:
+
+```bash
+orca terminal create --worktree current --title master --command "env ADA_ROLE=master omp"
+```
+
+Jede OMP-Session ohne `ADA_ROLE` ist ein Peer. Ein zweiter Prozess mit `ADA_ROLE=master` erkennt den lebenden Master im Register und wird selbst Peer; die Rolle wird nie geteilt.
 
 Jede beteiligte OMP-Instanz muss das Plugin geladen haben — Master und jeder Lead. Ohne die Extension schreibt ein Lead keinen Registereintrag und pollt kein Postfach.
 
@@ -96,26 +110,30 @@ Am terminalen `agent_end` (nicht `willContinue`/`awaitingAsyncWork`) sendet ein 
 
 | Variable | Bedeutung |
 |---|---|
-| `ADA_ROLE` | Rolle; von `spawn` gesetzt (`lead`, per `role?` überschreibbar). Der Master hat keine `ADA_ROLE` |
-| `ADA_AGENT_NAME` | Registername; Default für den Master `master-######` (sechsstellig, aus der Session-Datei abgeleitet, Anzeige `#######`), für einen Lead `lead`. Ein expliziter Wert ≠ `master` gewinnt |
-| `ADA_MASTER` | Name des Masters (`master-######`); Ziel des Auto-Notify, wird an Leads vererbt. Ein Lead darf nur diesen Master adressieren |
+| `ADA_ROLE` | `master` nur für die eine Steuer-Session (von Hand gesetzt); `lead` für gespawnte Worker; ohne Wert `peer`. Die Rechte hängen an dieser Rolle, nicht an der bloßen Existenz der Variable |
+| `ADA_AGENT_NAME` | Registername; Default für den Master `master-######`, für einen Peer `peer-######` (je sechsstellig aus der Session-Datei, Anzeige `#######`), für einen Lead `lead`. Ein expliziter Wert ≠ `master` gewinnt |
+| `ADA_MASTER` | Name des Masters (`master-######`); Ziel des Auto-Notify, wird an Leads vererbt. Ein Lead darf nur diesen Master adressieren; ein Peer löst `to:"master"` auf den einen lebenden Master auf |
 | `ADA_PANE_KIND` | `orca`, `kitty` oder `wezterm`; vom Spawn gesetzt. Ohne Tag erkennt der Lead seinen Host selbst (`detectHost`). Bestimmt, welches Terminal den aufgezeichneten `paneId` steuert |
 | `KITTY_WINDOW_ID` | Fenster-ID des Kitty-Leads; landet mit `paneKind: "kitty"` im Register |
 | `WEZTERM_PANE` | Pane-ID des WezTerm-Leads; landet mit `paneKind: "wezterm"` im Register |
 | `ORCA_TERMINAL_HANDLE` | Tab-Handle des Orca-Leads (`term_…`); landet mit `paneKind: "orca"` im Register |
 | `PI_CODING_AGENT_DIR` | Bus-Wurzel, Default `~/.omp/agent` |
 
-Namenskollision: Ein Lead registriert sich bei belegtem Wunschnamen als `<name>-<pid>`. Master-Namen (`master`, `master-######`) sind für Leads reserviert.
+Namenskollision: Ein Lead registriert sich bei belegtem Wunschnamen als `<name>-<pid>`. Master- und Peer-IDs (`master`, `master-######`, `peer-######`) sind für Leads reserviert.
 
-## Master-Identität
+## Rollen und Identität
 
-Jeder Master registriert sich als `master-######`: sechs Ziffern aus den ersten 4 Bytes von SHA-256 der Session-Datei modulo 1e6. Die Statuszeile zeigt `master #482913`, als Ziel genügt `#482913`. Die ID bleibt über `omp --resume` stabil; ist sie von einer anderen Session belegt (auch tot oder beendet), wird deterministisch die nächste freie ID gewählt — eine fremde ID wird nie wiederverwendet. Ein Lead ist fest an `ADA_MASTER` gebunden: `to:"master"` löst auf den eigenen Master auf, jeder fremde Master wird abgelehnt.
+Genau ein Master pro Bus. Er registriert sich als `master-######`: sechs Ziffern aus den ersten 4 Bytes von SHA-256 der Session-Datei modulo 1e6. Die Statuszeile zeigt `master #482913`, als Ziel genügt `#482913`. Die ID bleibt über `omp --resume` stabil; ist sie von einer anderen Session belegt (auch tot oder beendet), wird deterministisch die nächste freie ID gewählt — eine fremde ID wird nie wiederverwendet.
+
+Ein Peer registriert sich als `peer-######` (gleiches Hash-Verfahren) und adressiert den Master mit `to:"master"`. Ohne lebenden Master schlägt das mit `no live master` fehl; bei mehreren mit `ambiguous`. Ein Lead ist fest an `ADA_MASTER` gebunden: `to:"master"` löst auf den eigenen Master auf, jeder fremde Master wird abgelehnt. Bindet `restart` einen Lead neu, zeigt `ADA_MASTER` auf den aufrufenden Master.
 
 ## Guards
 
 - Subagent (`ctx.agent.kind !== "main"`): jede Aktion wird mit Fehler abgelehnt.
-- Lead (erkennbar an gesetzter `ADA_ROLE`): darf `list`, `send`, `wait`, `read`, `status`, `tail`; nicht `spawn`, `close`, `restart`, `interrupt`, `pause`, `unpause`, `resume`.
-- `to:"all"` darf nur der Master; Leads senden direkt an einen Empfänger.
+- Master (`role === "master"`): alle Aktionen.
+- Lead und Peer: dürfen `list`, `send`, `wait`, `read`, `status`, `tail`; nicht `spawn`, `close`, `restart`, `interrupt`, `pause`, `unpause`, `resume`.
+- `to:"all"` darf nur der Master und erreicht nur lebende Leads, keine Peers.
+- Kontrollziele (`close`, `restart`, `resume`, `interrupt`, `pause`, `unpause`) sind nur gespawnte Leads; Peers und der Master selbst werden abgelehnt.
 - Kontroll-Aktionen (`close`, `restart`, `interrupt`, `pause`, `unpause`) auf die aufrufende Session sind gesperrt.
 
 ## Tests

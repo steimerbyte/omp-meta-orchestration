@@ -118,10 +118,6 @@ describe("launch specs", () => {
 		).toThrow("no terminal available");
 	});
 
-	test("master role gets no ADA_ROLE and no ADA_MASTER", () => {
-		expect(launchEnv({ ...request, role: "master" })).toEqual(["ADA_AGENT_NAME=star-lead"]);
-	});
-
 	test("agentDir pins the bus root for the new window", () => {
 		expect(launchEnv({ ...request, agentDir: "/home/u/.omp/agent" })[0]).toBe(
 			"PI_CODING_AGENT_DIR=/home/u/.omp/agent",

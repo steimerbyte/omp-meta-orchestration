@@ -4,7 +4,8 @@ Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtba
 
 ## 1. Ziel
 
-- Die Meta-/Master-Session spawnt pro Projekt einen **Lead** in einem eigenen Terminal-Fenster (Orca als Frontend, Kitty/WezTerm als Fallback) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
+- Genau eine **Master-Session** steuert projektübergreifend **Leads**, je Lead ein eigenes Terminal-Fenster (Orca als Frontend, Kitty/WezTerm als Fallback) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
+- Jede andere OMP-Hauptsession ist ein **Peer**: Sie darf lesen und senden, aber nichts spawnen oder schließen. Ein zweiter Prozess mit `ADA_ROLE=master` wird zum Peer; die Steuerrolle bleibt bei einer Session.
 - Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
 - Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`, `status`, `interrupt`, `tail`, `pause`, `unpause`.
 
@@ -28,11 +29,12 @@ Master (Meta-Session, Tool `meta_orchestration`)
       inbox/<name>/*.json    Nachrichten: id, from, to, body, ts, broadcast?
 ```
 
-- Jeder **main**-Agent (Master und Lead) hat die Extension geladen, die sein Postfach alle 500 ms pollt und Nachrichten per `pi.sendMessage` zustellt. Idle ⇒ Turn startet; busy ⇒ `nextTurn`-Queue.
+- Jeder **main**-Agent (Master, Peer und Lead) hat die Extension geladen, die sein Postfach alle 500 ms pollt und Nachrichten per `pi.sendMessage` zustellt. Idle ⇒ Turn startet; busy ⇒ `nextTurn`-Queue.
 - **Subagents** (`ctx.agent.kind === "sub"`) pollen nicht und dürfen das Tool nicht benutzen.
 - **Register**: Jeder main-Agent schreibt bei `session_start` seinen Eintrag, aktualisiert ihn per Heartbeat (10 s) und markiert ihn bei `session_shutdown` als beendet. Die PID im Eintrag ist die des OMP-Prozesses.
-- **Master-Identität**: `ADA_AGENT_NAME` oder `master-######` (SHA-256 der Session-Datei, erste 4 Bytes mod 1e6, sechsstellig). Die ID bleibt über `--resume` stabil, eine fremde Session erbt sie nie — bei Belegung wird deterministisch die nächste freie ID gewählt. Anzeige `master #482913`, als Ziel `#482913`. Jeder Lead erhält `ADA_MASTER=<master-######>` und darf nur diesen Master adressieren (`to:"master"` löst auf ihn auf).
-- **Lead-Identität**: `ADA_ROLE=lead`, `ADA_AGENT_NAME=<name>`, `ADA_MASTER=<master>`.
+- **Master-Identität**: Nur eine Session mit `ADA_ROLE=master` (von Hand gestartet, nie gespawnt) registriert sich als `master-######` (SHA-256 der Session-Datei, erste 4 Bytes mod 1e6, sechsstellig). Die ID bleibt über `--resume` stabil, eine fremde Session erbt sie nie — bei Belegung wird deterministisch die nächste freie ID gewählt. Anzeige `master #482913`, als Ziel `#482913`. Ein zweiter `ADA_ROLE=master` findet den lebenden Master im Register und wird Peer.
+- **Peer-Identität**: `peer-######` aus demselben Hash; lesen und senden, kein Spawn. `to:"master"` löst auf den einen lebenden Master auf, ohne Master klarer Fehler.
+- **Lead-Identität**: `ADA_ROLE=lead`, `ADA_AGENT_NAME=<name>`, `ADA_MASTER=<master-######>`. Jeder Lead darf nur seinen Master adressieren (`to:"master"` löst auf ihn auf).
 
 ## 4. Terminal-Adapter
 
@@ -92,9 +94,10 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 
 ## 7. Guards
 
-- `spawn` nur wenn `ctx.agent.kind === "main"` **und** `ADA_ROLE !== "lead"`. Ein Lead spawnt keine Leads.
+- `spawn`/`resume`/`close`/`restart`/`interrupt`/`pause`/`unpause` nur wenn `ctx.agent.kind === "main"` **und** `role === "master"`. Lead und Peer steuern keine anderen Agenten.
 - `send`/`wait`/`read` nur für `main`; Subagents bekommen einen Fehler.
-- Broadcast `to:"all"` nur vom Master; Leads senden direkt.
+- Broadcast `to:"all"` nur vom Master und nur an lebende Leads, nicht an Peers.
+- Kontrollziele (`close`, `restart`, `resume`, `interrupt`, `pause`, `unpause`) sind nur gespawnte Leads; Peers und Masters werden abgelehnt.
 - Postfach-Polling nur in `main`-Sessions; `session_shutdown` stoppt den Timer.
 
 ## 8. Was gegenüber Herdr wegfällt

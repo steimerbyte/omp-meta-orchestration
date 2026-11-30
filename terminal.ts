@@ -59,17 +59,13 @@ export function ompArgs(request: LaunchRequest): string[] {
 	return args;
 }
 
-/** A master has no ADA_ROLE; only spawned sessions get one. */
+/** Spawned sessions always carry their role; the master is started by hand. */
 export function launchEnv(request: LaunchRequest): string[] {
 	const role = request.role ?? "lead";
 	const env: string[] = [];
 	// The terminal server's env, not the master's, reaches the new window; pin
 	// the bus root so profile-aware runs still meet in one register.
 	if (request.agentDir) env.push(`PI_CODING_AGENT_DIR=${request.agentDir}`);
-	if (role === "master") {
-		env.push(`ADA_AGENT_NAME=${request.name}`);
-		return env;
-	}
 	env.push(`ADA_ROLE=${role}`, `ADA_AGENT_NAME=${request.name}`, `ADA_MASTER=${request.master}`);
 	return env;
 }

@@ -1,11 +1,30 @@
 import { describe, expect, test } from "bun:test";
-import { checkLeadMessage, checkSpawnName, checkTool, leadRecipient } from "./index";
+import type { AgentEntry } from "./bus";
+import {
+	checkControlTarget,
+	checkLeadMessage,
+	checkSpawnName,
+	checkTool,
+	effectiveRole,
+	masterRecipient,
+} from "./index";
+
+const agent = (name: string, role: string, extra: Partial<AgentEntry> = {}): AgentEntry => ({
+	name,
+	role,
+	project: "p",
+	cwd: "/p",
+	pid: process.pid,
+	startedAt: 0,
+	heartbeat: 0,
+	...extra,
+});
 
 describe("subagent guard", () => {
 	test("every action is refused for subagents", () => {
 		for (const action of ["list", "spawn", "send", "wait", "read", "close", "resume"]) {
-			expect(checkTool(action, "sub", { isLead: false })).toContain("main-session only");
-			expect(checkTool(action, "sub", { isLead: true })).toContain("main-session only");
+			expect(checkTool(action, "sub", { role: "master" })).toContain("main-session only");
+			expect(checkTool(action, "sub", { role: "lead" })).toContain("main-session only");
 		}
 	});
 });
@@ -13,36 +32,55 @@ describe("subagent guard", () => {
 describe("master guard", () => {
 	test("the master may use every action", () => {
 		for (const action of ["list", "spawn", "send", "wait", "read", "close", "resume"]) {
-			expect(checkTool(action, "main", { isLead: false })).toBeUndefined();
+			expect(checkTool(action, "main", { role: "master" })).toBeUndefined();
 		}
-		expect(checkTool("send", "main", { isLead: false, to: "all" })).toBeUndefined();
+		expect(checkTool("send", "main", { role: "master", to: "all" })).toBeUndefined();
 	});
 });
 
-describe("lead guard", () => {
-	test("a lead may message and observe", () => {
-		for (const action of ["list", "send", "wait", "read"]) {
-			expect(checkTool(action, "main", { isLead: true })).toBeUndefined();
+describe("non-master guard", () => {
+	test("a lead and a peer may message and observe", () => {
+		for (const role of ["lead", "peer"]) {
+			for (const action of ["list", "send", "wait", "read", "status", "tail"]) {
+				expect(checkTool(action, "main", { role })).toBeUndefined();
+			}
 		}
 	});
 
-	test("a lead cannot spawn, resume or close", () => {
-		for (const action of ["spawn", "resume", "close"]) {
-			expect(checkTool(action, "main", { isLead: true })).toContain(`cannot ${action}`);
+	test("neither may spawn, resume or close", () => {
+		for (const role of ["lead", "peer"]) {
+			for (const action of ["spawn", "resume", "close", "restart", "interrupt", "pause", "unpause"]) {
+				expect(checkTool(action, "main", { role })).toContain(`a ${role} cannot ${action}`);
+			}
 		}
 	});
 
 	test("only the master broadcasts", () => {
-		expect(checkTool("send", "main", { isLead: true, to: "all" })).toContain("only the master");
-		expect(checkTool("send", "main", { isLead: true, to: "star-lead" })).toBeUndefined();
+		for (const role of ["lead", "peer"]) {
+			expect(checkTool("send", "main", { role, to: "all" })).toContain("only the master");
+			expect(checkTool("send", "main", { role, to: "star-lead" })).toBeUndefined();
+		}
 	});
 });
 
-describe("lead recipient", () => {
-	test('"master" means the own master, other targets stay literal', () => {
-		expect(leadRecipient("master", "master-482913")).toBe("master-482913");
-		expect(leadRecipient("master", undefined)).toBe("master");
-		expect(leadRecipient("star-lead", "master-482913")).toBe("star-lead");
+describe("master recipient", () => {
+	test("a lead resolves to its own master, other targets stay literal", () => {
+		expect(masterRecipient("master", "master-482913", [])).toBe("master-482913");
+		expect(masterRecipient("star-lead", "master-482913", [])).toBe("star-lead");
+	});
+
+	test("a peer resolves to the one live master", () => {
+		const entries = [agent("master-482913", "master"), agent("peer-111111", "peer")];
+		expect(masterRecipient("master", undefined, entries)).toBe("master-482913");
+	});
+
+	test("a missing or duplicated master is an error", () => {
+		expect(() => masterRecipient("master", undefined, [agent("peer-111111", "peer")])).toThrow("no live master");
+		expect(() => masterRecipient("master", undefined, [agent("master-111111", "master", { pid: 999_999 })])).toThrow(
+			"no live master",
+		);
+		const two = [agent("master-111111", "master"), agent("master-222222", "master")];
+		expect(() => masterRecipient("master", undefined, two)).toThrow("ambiguous");
 	});
 
 	test("a lead may only message its own master", () => {
@@ -53,10 +91,31 @@ describe("lead recipient", () => {
 	});
 });
 
+describe("effective role", () => {
+	test("the master role is a singleton", () => {
+		const other = agent("master-111111", "master", { pid: 4242 });
+		expect(effectiveRole("master", [], process.pid).role).toBe("master");
+		expect(effectiveRole("master", [other], process.pid)).toEqual({ role: "peer", otherMaster: other });
+		expect(effectiveRole("master", [other], 4242).role).toBe("master");
+		expect(effectiveRole("peer", [other], process.pid).role).toBe("peer");
+		expect(effectiveRole("lead", [], process.pid).role).toBe("lead");
+	});
+});
+
+describe("control target", () => {
+	test("only spawned workers are controlled", () => {
+		expect(checkControlTarget("peer-111111", "peer")).toContain("not a spawned lead");
+		expect(checkControlTarget("master-111111", "master")).toContain("not a spawned lead");
+		expect(checkControlTarget("star-lead", "lead")).toBeUndefined();
+		expect(checkControlTarget("worker-1", "worker")).toBeUndefined();
+	});
+});
+
 describe("spawn name", () => {
-	test("master names are reserved and the master's own name is refused", () => {
+	test("master and peer ids are reserved and the master's own name is refused", () => {
 		expect(checkSpawnName("master", "master-482913")).toContain("reserved");
 		expect(checkSpawnName("master-123456", "master-482913")).toContain("reserved");
+		expect(checkSpawnName("peer-123456", "master-482913")).toContain("reserved");
 		expect(checkSpawnName("boss", "boss")).toContain("master's own name");
 		expect(checkSpawnName("star-lead", "master-482913")).toBeUndefined();
 	});

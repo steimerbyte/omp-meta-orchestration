@@ -101,6 +101,11 @@ export function agentStatus(entry: AgentEntry): AgentStatus {
 	return "dead";
 }
 
+/** Live masters on this bus. Exactly one by convention; a second means a duplicate. */
+export function liveMasters(entries: AgentEntry[]): AgentEntry[] {
+	return entries.filter(entry => entry.role === "master" && agentStatus(entry) === "alive");
+}
+
 /** Exact name, else a unique prefix. Ambiguity lists the candidates. */
 export function resolveEntry(
 	entries: AgentEntry[],
@@ -124,8 +129,9 @@ export function claimName(desired: string, pid: number, existing: AgentEntry | u
 	return `${desired}-${pid}`;
 }
 
-/** Reserved for masters: bare "master" (legacy) or "master-######". */
+/** Reserved for masters and peers: bare name (legacy) or name-######. */
 export const MASTER_NAME = /^master(-\d{6})?$/;
+export const PEER_NAME = /^peer(-\d{6})?$/;
 
 /** Stable six-digit master id derived from the session seed. */
 export function masterId(seed: string): string {
@@ -135,16 +141,16 @@ export function masterId(seed: string): string {
 
 /**
  * One id per session: --resume keeps it, a different session (dead or not)
- * never reuses it, so a stale id cannot point at another master.
+ * never reuses it, so a stale id cannot point at another agent.
  */
-export async function claimMasterName(bus: string, seed: string): Promise<string> {
+export async function claimIdName(bus: string, prefix: "master" | "peer", seed: string): Promise<string> {
 	const start = Number(masterId(seed));
 	for (let offset = 0; offset < 1_000_000; offset++) {
-		const name = `master-${String((start + offset) % 1_000_000).padStart(6, "0")}`;
+		const name = `${prefix}-${String((start + offset) % 1_000_000).padStart(6, "0")}`;
 		const existing = await readEntry(bus, name);
 		if (!existing || existing.sessionFile === seed) return name;
 	}
-	throw new Error("no free master id after 1000000 probes");
+	throw new Error(`no free ${prefix} id after 1000000 probes`);
 }
 
 export async function readEntry(bus: string, name: string): Promise<AgentEntry | undefined> {
