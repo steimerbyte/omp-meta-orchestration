@@ -28,6 +28,8 @@ touch ~/.orca/bots/ada/MASTER
 
 Sein OMP-Prozess startet mit `cwd = ~/.orca/bots/ada` und wird beim nächsten Sessionstart Master; ohne die Datei bleibt er Peer. `ADA_ROLE` gewinnt gegen den Marker.
 
+Das Profil des Referenz-Masters (SOUL) steht in [`docs/ada-profile.md`](docs/ada-profile.md); die laufende Kopie liegt in `~/.orca/bots/ada/SOUL.md`.
+
 Jede OMP-Session ohne `ADA_ROLE` und ohne `MASTER`-Marker ist ein Peer. Ein zweiter Prozess mit Master-Rolle erkennt den lebenden Master im Register und wird selbst Peer; die Rolle wird nie geteilt.
 
 Jede beteiligte OMP-Instanz muss das Plugin geladen haben — Master und jeder Lead. Ohne die Extension schreibt ein Lead keinen Registereintrag und pollt kein Postfach.
