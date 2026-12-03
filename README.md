@@ -64,7 +64,7 @@ Ein Tool, Name `meta_orchestration`. `target`/`from`/`to` akzeptieren den exakte
 |---|---|---|
 | `list` | – | Register: Name, Rolle, Projekt, PID, Pane, Status (`alive`/`dead`/`ended`), Heartbeat-Alter, Postfachgröße |
 | `spawn` | `name`, `cwd`, `prompt?`, `wait?` (`hello`\|`turn`), `model?`, `role?` | Öffnet Terminal und interaktiven OMP-Lead; `prompt` oder der Continuation-Prompt wird per Bus nachgereicht; `wait:"hello"` wartet auf die Registrierung (30 s), `wait:"turn"` zusätzlich auf die erste Lead-Nachricht (300 s) |
-| `send` | `to`, `text` | IRC-Nachricht an Lead/Master; `to:"all"` nur Master (an alle lebenden Nicht-Master) |
+| `send` | `to`, `text` | IRC-Nachricht an Lead/Master; `to:"all"` nur Master (an alle lebenden Nicht-Master). ACP-Chats werden per `orca agent send` geweckt |
 | `wait` | `from?`, `timeoutMs?` | Blockiert auf die nächste Bus-Nachricht, optional nur von einem Absender (Default 60000 ms) |
 | `read` | `target`, `lines?` | Letzte Assistant-Textnachricht aus der Session-JSONL des Leads, letzte `lines` Zeilen (Default 40) |
 | `close` | `target` | Tab per `orca terminal close`, Fenster per `kitty @ close-window` bzw. Pane per `wezterm cli kill-pane` (je nach aufgezeichnetem `paneKind`), danach `SIGTERM` per PID (omp kann beides überleben); Register wird als beendet markiert |
@@ -110,7 +110,7 @@ meta_orchestration({ action: "resume", name: "star-lead" })
 - Postfach: `~/.omp/agent/irc/inbox/<name>/<ts>-<id>.json`
 - Nachricht: `{id, from, to, body, ts, broadcast?}`
 
-Alles wird atomar per `tmp`+`rename` geschrieben; ein Leser sieht nie eine halbe Datei. Jeder `main`-Agent pollt sein Postfach alle 200 ms und stellt Nachrichten per `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` zu.
+Alles wird atomar per `tmp`+`rename` geschrieben; ein Leser sieht nie eine halbe Datei. Jeder `main`-Agent pollt sein Postfach alle 200 ms und stellt Nachrichten per `pi.sendMessage(..., {triggerTurn:true, deliverAs:"nextTurn"})` zu. Eine ACP-Session (Orca-Chat, `hasUI: false`) kann so keinen Turn starten: Ihre Nachrichten bleiben liegen und kommen über `before_agent_start` mit dem nächsten Prompt. `send` an eine ACP-Session weckt sie deshalb über `orca agent send <ORCA_AGENT_SESSION_ID>`; ohne Orca-ID schlägt `send` fehl, statt die Nachricht zu verlieren.
 
 Zustellung ist **at-least-once**: Die Datei wird nach `sendMessage` gelöscht; ein Crash dazwischen erzeugt ein Duplikat. Offline-Nachrichten bleiben liegen und kommen beim nächsten Start. Kein TTL, keine Reihenfolge über Prozesse außer `ts`/`id`. Heartbeat alle 10 s; `alive`/`dead` ergibt sich aus PID-Lebendigkeit und `endedAt`.
 

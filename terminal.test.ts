@@ -16,6 +16,7 @@ import {
 	ompArgs,
 	ompCommand,
 	orcaHandle,
+	orcaSendResult,
 	orcaTail,
 	paneKindOf,
 	restartCommand,
@@ -182,6 +183,24 @@ describe("helpers", () => {
 		expect(orcaHandle("not json")).toBeUndefined();
 		expect(orcaTail('{"result":{"terminal":{"tail":["one","two"]}}}')).toBe("one\ntwo");
 		expect(orcaTail('{"result":{}}')).toBeUndefined();
+	});
+
+	test("orca agent send reports the accepted request or the host's refusal", () => {
+		expect(
+			orcaSendResult(
+				'{"ok":true,"result":{"status":"accepted","receipt":{"orcaSessionId":"s","requestId":"r1","delivery":"handed_to_agent"}}}',
+			),
+		).toEqual({ ok: true, requestId: "r1" });
+		expect(
+			orcaSendResult(
+				'{"ok":false,"error":{"code":"agent_unknown","message":"No agent x on this Orca."}}',
+			),
+		).toEqual({ ok: false, error: "No agent x on this Orca." });
+		expect(orcaSendResult('{"ok":true,"result":{"status":"refused","message":"closed"}}')).toEqual({
+			ok: false,
+			error: "closed",
+		});
+		expect(orcaSendResult("not json")).toEqual({ ok: false, error: "orca agent send failed" });
 	});
 
 	test("orca is a spawn target only inside Orca", async () => {

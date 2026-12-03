@@ -38,6 +38,7 @@ import {
 	closeLead,
 	detectTerminals,
 	hostPaneKind,
+	orcaSend,
 	paneText,
 	restartLead,
 	spawnLead,
@@ -104,6 +105,8 @@ interface Self {
 	role: string;
 	bus: string;
 	master?: string;
+	/** ACP/headless session: the poller cannot start a turn; the next prompt delivers. */
+	acp: boolean;
 }
 
 export const SUBAGENT_DENIED =
@@ -191,6 +194,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 
 	async function ensureSelf(ctx: {
 		cwd: string;
+		hasUI: boolean;
 		sessionManager: { getSessionFile(): string | undefined };
 	}): Promise<Self> {
 		if (self) return self;
@@ -227,10 +231,12 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 			paneKind,
 			sessionFile: ctx.sessionManager.getSessionFile(),
 			master: env("ADA_MASTER"),
+			acp: !ctx.hasUI,
+			orcaSession: env("ORCA_AGENT_SESSION_ID"),
 			startedAt: Date.now(),
 			heartbeat: Date.now(),
 		});
-		self = { name, role, bus, master: env("ADA_MASTER") };
+		self = { name, role, bus, master: env("ADA_MASTER"), acp: !ctx.hasUI };
 		return self;
 	}
 
@@ -261,6 +267,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					uiCtx?.abort();
 					continue;
 				}
+				// ACP sessions have no turn to start: the message stays in the inbox
+				// until the client's next prompt picks it up in before_agent_start.
+				if (me.acp) continue;
 				pi.sendMessage(
 					{ customType: "meta_orchestration", content: `\u{F0E0} ${message.from} → ${me.name}: ${message.body}`, display: true },
 					{ triggerTurn: true, deliverAs: "nextTurn" },
@@ -318,6 +327,22 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		} catch (error) {
 			warn(`shutdown failed: ${(error as Error).message}`);
 		}
+	});
+
+	// ACP sessions cannot start a turn; the client's next prompt carries the inbox.
+	pi.on("before_agent_start", async () => {
+		if (!self?.acp) return;
+		const me = self;
+		if (await isPaused(me.bus, me.name)) return;
+		const messages = (await pendingMessages(me.bus, me.name)).filter(
+			message => message.kind !== "interrupt",
+		);
+		if (messages.length === 0) return;
+		const text = messages
+			.map(message => `\u{F0E0} ${message.from} → ${me.name}: ${message.body}`)
+			.join("\n");
+		for (const message of messages) await removeMessage(me.bus, me.name, message.file);
+		return { message: { customType: "meta_orchestration", content: text, display: true } };
 	});
 
 	// Lead -> master one-liner on a terminal turn end (auto continuation is not terminal).
@@ -512,6 +537,20 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					if (status !== "alive") {
 						throw new Error(
 							`agent "${entry.name}" is ${status}; resume it with meta_orchestration({action:"resume", name:"${entry.name}"})`,
+						);
+					}
+					// An ACP chat cannot start a turn, but Orca can prompt it by chat id.
+					if (entry.acp) {
+						if (!entry.orcaSession) {
+							throw new Error(
+								`"${entry.name}" is an ACP session without an Orca id; it cannot be woken from the bus`,
+							);
+						}
+						const sent = await orcaSend(entry.orcaSession, `\u{F0E0} ${me.name} → ${entry.name}: ${body}`);
+						if (!sent.ok) throw new Error(`"${entry.name}" could not be woken: ${sent.error}`);
+						return render(
+							{ from: me.name, to: entry.name, orcaSession: entry.orcaSession, requestId: sent.requestId ?? null },
+							`\u{F1D8} ${me.name} → ${entry.name} via orca${sent.requestId ? ` (${sent.requestId})` : ""}`,
 						);
 					}
 					const message = await postMessage(me.bus, { from: me.name, to: entry.name, body });

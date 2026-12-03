@@ -23,6 +23,10 @@ export interface AgentEntry {
 	paneKind?: "orca" | "kitty" | "wezterm";
 	sessionFile?: string;
 	master?: string;
+	/** ACP/headless session: a sent message cannot start a turn by itself. */
+	acp?: boolean;
+	/** Orca chat id; the master wakes this agent with `orca agent send`. */
+	orcaSession?: string;
 	startedAt: number;
 	heartbeat: number;
 	endedAt?: number;

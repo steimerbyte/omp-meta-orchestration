@@ -304,6 +304,48 @@ export function orcaHandle(stdout: string): string | undefined {
 	return typeof handle === "string" ? handle : undefined;
 }
 
+export interface OrcaSendOutcome {
+	ok: boolean;
+	requestId?: string;
+	error?: string;
+}
+
+/** `orca agent send --json`: accepted (with a request id), refused, or a host error. */
+export function orcaSendResult(stdout: string): OrcaSendOutcome {
+	const root = parseJson(stdout);
+	if (own(root, "ok") !== true) {
+		const message = own(own(root, "error"), "message");
+		return { ok: false, error: typeof message === "string" ? message : "orca agent send failed" };
+	}
+	const result = own(root, "result");
+	if (own(result, "status") !== "accepted") {
+		const message = own(result, "message");
+		return { ok: false, error: typeof message === "string" ? message : "orca refused the message" };
+	}
+	const requestId = own(own(result, "receipt"), "requestId");
+	return { ok: true, requestId: typeof requestId === "string" ? requestId : undefined };
+}
+
+/**
+ * ACP chats cannot start a turn from an extension, but Orca can prompt them.
+ * The chat id is the recipient's ORCA_AGENT_SESSION_ID from the bus register.
+ */
+export async function orcaSend(
+	session: string,
+	text: string,
+	env: NodeJS.ProcessEnv = process.env,
+): Promise<OrcaSendOutcome> {
+	const cli = env.ORCA_CLI_COMMAND?.trim() || findCommand("orca", env) || "orca";
+	const result = await runSpec({
+		method: "orca",
+		command: cli,
+		args: ["agent", "send", session, text, "--json"],
+		capture: true,
+	});
+	if (!result.ok) return { ok: false, error: result.error ?? "orca agent send failed" };
+	return orcaSendResult(result.stdout);
+}
+
 /** `orca terminal read --screen --json` returns the rendered frame as a tail array. */
 export function orcaTail(stdout: string): string | undefined {
 	const tail = own(own(own(parseJson(stdout), "result"), "terminal"), "tail");
