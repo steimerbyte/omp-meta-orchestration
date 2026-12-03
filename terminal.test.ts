@@ -16,6 +16,7 @@ import {
 	ompArgs,
 	ompCommand,
 	orcaHandle,
+	orcaSend,
 	orcaSendResult,
 	orcaTail,
 	paneKindOf,
@@ -201,6 +202,27 @@ describe("helpers", () => {
 			error: "closed",
 		});
 		expect(orcaSendResult("not json")).toEqual({ ok: false, error: "orca agent send failed" });
+	});
+
+	test("orcaSend hands the chat id and text to the CLI", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "meta-orca-"));
+		const cli = join(dir, "orca");
+		await writeFile(
+			cli,
+			`#!/bin/sh
+[ "$1" = agent ] && [ "$2" = send ] && [ "$3" = session-1 ] && [ "$4" = hi ] && [ "$5" = --json ] || exit 3
+printf '%s' '{"ok":true,"result":{"status":"accepted","receipt":{"requestId":"r2"}}}'
+`,
+		);
+		await chmod(cli, 0o755);
+		try {
+			expect(await orcaSend("session-1", "hi", { PATH: dir, ORCA_CLI_COMMAND: cli })).toEqual({
+				ok: true,
+				requestId: "r2",
+			});
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("orca is a spawn target only inside Orca", async () => {
