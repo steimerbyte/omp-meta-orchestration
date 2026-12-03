@@ -10,6 +10,7 @@ import {
 	checkTool,
 	effectiveRole,
 	hasMasterMarker,
+	isAcpMode,
 	masterRecipient,
 } from "./index";
 
@@ -135,5 +136,16 @@ describe("spawn name", () => {
 		expect(checkSpawnName("peer-123456", "master-482913")).toContain("reserved");
 		expect(checkSpawnName("boss", "boss")).toContain("master's own name");
 		expect(checkSpawnName("star-lead", "master-482913")).toBeUndefined();
+	});
+});
+
+describe("acp mode", () => {
+	test("the subcommand and --mode select ACP; a prompt and the TUI do not", () => {
+		expect(isAcpMode(["bun", "/$bunfs/root/omp-linux-x64", "acp", "--plugin-dir", "/p"])).toBe(true);
+		expect(isAcpMode(["omp", "acp", "--plugin-dir", "/p"])).toBe(true);
+		expect(isAcpMode(["omp", "--mode=acp"])).toBe(true);
+		expect(isAcpMode(["omp", "--mode", "acp"])).toBe(true);
+		expect(isAcpMode(["omp", "--model", "x", "hello"])).toBe(false);
+		expect(isAcpMode(["omp", "--mode", "rpc"])).toBe(false);
 	});
 });

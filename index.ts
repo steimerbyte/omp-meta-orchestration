@@ -130,6 +130,16 @@ export function checkTool(
 	return undefined;
 }
 
+/** ACP mode: `omp acp` or `--mode=acp`. Its client owns the turns; an extension cannot start one. */
+export function isAcpMode(argv: string[]): boolean {
+	// Bun-compiled binaries put an internal script path before the CLI args,
+	// so the subcommand is not argv[1]; a bare "acp" argument is the command.
+	if (argv.includes("acp")) return true;
+	if (argv.some(arg => arg === "--mode=acp")) return true;
+	const index = argv.indexOf("--mode");
+	return index >= 0 && argv[index + 1] === "acp";
+}
+
 /** A folder with a MASTER file makes its OMP session the master — e.g. an Orca bot home. */
 export async function hasMasterMarker(cwd: string): Promise<boolean> {
 	const info = await stat(join(cwd, "MASTER")).catch(() => undefined);
@@ -221,6 +231,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		const tagged = env("ADA_PANE_KIND");
 		const paneKind = tagged && Object.hasOwn(PANE_ENV, tagged) ? (tagged as PaneKind) : hostPaneKind();
 		const paneId = paneKind ? env(PANE_ENV[paneKind]) : undefined;
+		const acp = !ctx.hasUI || isAcpMode(process.argv);
 		await writeEntry(bus, {
 			name,
 			role,
@@ -231,12 +242,12 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 			paneKind,
 			sessionFile: ctx.sessionManager.getSessionFile(),
 			master: env("ADA_MASTER"),
-			acp: !ctx.hasUI,
+			acp,
 			orcaSession: env("ORCA_AGENT_SESSION_ID"),
 			startedAt: Date.now(),
 			heartbeat: Date.now(),
 		});
-		self = { name, role, bus, master: env("ADA_MASTER"), acp: !ctx.hasUI };
+		self = { name, role, bus, master: env("ADA_MASTER"), acp };
 		return self;
 	}
 
