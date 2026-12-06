@@ -1,6 +1,6 @@
 # omp-meta-orchestration
 
-Genau ein Master spawnt sichtbare OMP-Leads in eigenen Terminal-Fenstern (eigener Kontext, eigene Session-Datei) und steuert sie projektübergreifend über einen Dateibus. Jede andere OMP-Hauptsession ist ein **Peer**: Sie darf lesen und senden, aber nichts spawnen oder schließen. Ausdrücklich **nicht** für `task`-Subagenten, kein Herdr, kein PTY-Parsing.
+Genau ein Master spawnt sichtbare OMP-Leads in eigenen Terminal-Fenstern (eigener Kontext, eigene Session-Datei) und steuert sie projektübergreifend über einen Dateibus. Jede andere OMP-Hauptsession ist ein **Lead**: Sie darf lesen und senden, aber nichts spawnen oder schließen. Ausdrücklich **nicht** für `task`-Subagenten (Worker), kein Herdr, kein PTY-Parsing.
 
 ## Installation
 
@@ -28,7 +28,7 @@ touch ~/.orca/bots/ada/MASTER
 touch ~/.orca/bots/khador/LEAD
 ```
 
-Sein OMP-Prozess startet mit `cwd = ~/.orca/bots/ada` und wird beim nächsten Sessionstart Master; ohne Bot-Name, Marker oder `ADA_ROLE` bleibt er Peer.
+Sein OMP-Prozess startet mit `cwd = ~/.orca/bots/ada` und wird beim nächsten Sessionstart Master — ohne Bot-Name, Marker oder `ADA_ROLE` ist eine Session ein Lead.
 
 Der Marker ist die Deklaration; die Rollenumsatzung passiert erst ein Neustart des Bot-Chats (Orca-Chat-Tab schließen und neu öffnen). Für einen laufenden Chat gibt es `meta_orchestration({action:"promote", target})`: der Master (oder die Ziel-Session selbst) schickt dem Ziel eine `promote`-Nachricht, und das Ziel registriert sich sofort ohne Neustart als `master-######` um.
 
@@ -36,7 +36,7 @@ Ein LEAD-Marker ohne vererbtes `ADA_MASTER` bindet seinen Lead fest an den einen
 
 Das Profil des Referenz-Masters (SOUL) steht in [`docs/ada-profile.md`](docs/ada-profile.md); die laufende Kopie liegt in `~/.orca/bots/ada/SOUL.md`.
 
-Jede OMP-Session ohne `ADA_ROLE`, ohne Marker und ohne Bot-Name ist ein Peer — außer ein Orca-Chat (`ORCA_STRUCTURED_SESSION`/`ORCA_AGENT_SESSION_ID`) in einem Projekt-Root: der erste Agent in einem Projekt ist dessen Lead, weitere Chats im selben Root werden Peers. Ein zweiter Prozess mit Master-Rolle erkennt den lebenden Master im Register und wird selbst Peer; die Rolle wird nie geteilt.
+Jede OMP-Session ohne `ADA_ROLE`, ohne Marker und ohne Bot-Name ist ein Lead: ADA ist der einzige Master, jeder andere Main-Agent ist Lead. Ein zweiter Prozess mit Master-Rolle erkennt den lebenden Master im Register und wird selbst Lead; die Rolle wird nie geteilt.
 
 Jede beteiligte OMP-Instanz muss das Plugin geladen haben — Master und jeder Lead. Ohne die Extension schreibt ein Lead keinen Registereintrag und pollt kein Postfach.
 
@@ -127,30 +127,30 @@ Am terminalen `agent_end` (nicht `willContinue`/`awaitingAsyncWork`) sendet ein 
 
 | Variable | Bedeutung |
 |---|---|
-| `ADA_ROLE` | `master` nur für die eine Steuer-Session (von Hand gesetzt); `lead` für gespawnte Worker; ohne Wert wird die Rolle deklariert: Bot-Name (`ADA` ⇒ master, jeder andere ⇒ lead), dann `MASTER`/`LEAD`-Marker, dann Orca-Chat ⇒ lead, sonst peer. Die Rechte hängen an dieser Rolle, nicht an der bloßen Existenz der Variable |
-| `ADA_AGENT_NAME` | Registername; Default für den Master `master-######`, für einen Peer `peer-######` (je sechsstellig aus der Session-Datei, Anzeige `#######`), für einen Lead `lead` (gespawnt) bzw. `<ordner>-lead` (Marker-Lead, z. B. `khador-lead`). Ein expliziter Wert ≠ `master` gewinnt |
-| `ADA_MASTER` | Name des Masters (`master-######`); Ziel des Auto-Notify, wird an Leads vererbt. Ein Lead darf nur diesen Master adressieren; ein Peer löst `to:"master"` auf den einen lebenden Master auf |
+| `ADA_ROLE` | `master` nur für die eine Steuer-Session (von Hand gesetzt); ohne Wert wird die Rolle deklariert: `MASTER`/`LEAD`-Marker, dann Bot-Name (`ADA` ⇒ master, jeder andere ⇒ lead), sonst lead. `peer` bleibt als expliziter Notausgang gültig. Die Rechte hängen an dieser Rolle, nicht an der bloßen Existenz der Variable |
+| `ADA_AGENT_NAME` | Registername; Default für den Master `master-######`, für einen Lead `lead` (gespawnt) bzw. `<ordner>-lead` (Marker-/Bot-Lead, z. B. `khador-lead`). Ein expliziter Wert ≠ `master` gewinnt |
+| `ADA_MASTER` | Name des Masters (`master-######`); Ziel des Auto-Notify, wird an Leads vererbt. Ein Lead darf nur diesen Master adressieren |
 | `ADA_PANE_KIND` | `orca`, `kitty` oder `wezterm`; vom Spawn gesetzt. Ohne Tag erkennt der Lead seinen Host selbst (`detectHost`). Bestimmt, welches Terminal den aufgezeichneten `paneId` steuert |
 | `KITTY_WINDOW_ID` | Fenster-ID des Kitty-Leads; landet mit `paneKind: "kitty"` im Register |
 | `WEZTERM_PANE` | Pane-ID des WezTerm-Leads; landet mit `paneKind: "wezterm"` im Register |
 | `ORCA_TERMINAL_HANDLE` | Tab-Handle des Orca-Leads (`term_…`); landet mit `paneKind: "orca"` im Register |
 | `PI_CODING_AGENT_DIR` | Bus-Wurzel, Default `~/.omp/agent` |
 
-Namenskollision: Ein Lead registriert sich bei belegtem Wunschnamen als `<name>-<pid>`. Master- und Peer-IDs (`master`, `master-######`, `peer-######`) sind für Leads reserviert.
+Namenskollision: Ein Lead registriert sich bei belegtem Wunschnamen als `<name>-<pid>`. Master-IDs (`master`, `master-######`) sind für Leads reserviert.
 
 ## Rollen und Identität
 
 Genau ein Master pro Bus. Er registriert sich als `master-######`: sechs Ziffern aus den ersten 4 Bytes von SHA-256 der Session-Datei modulo 1e6. Die Statuszeile zeigt `master #482913`, als Ziel genügt `#482913`. Die ID bleibt über `omp --resume` stabil; ist sie von einer anderen Session belegt (auch tot oder beendet), wird deterministisch die nächste freie ID gewählt — eine fremde ID wird nie wiederverwendet.
 
-Ein Peer registriert sich als `peer-######` (gleiches Hash-Verfahren) und adressiert den Master mit `to:"master"`. Ohne lebenden Master schlägt das mit `no live master` fehl; bei mehreren mit `ambiguous`. Ein Lead ist fest an `ADA_MASTER` gebunden: `to:"master"` löst auf den eigenen Master auf, jeder fremde Master wird abgelehnt. Bindet `restart` einen Lead neu, zeigt `ADA_MASTER` auf den aufrufenden Master. Ein Lead ohne `ADA_MASTER` übernimmt beim Start den einen lebenden Master als Ziel; hat die Session selbst noch keinen Master, kann sie sich per `promote` selbst zum Master machen (Rolle `master`, keine Sperre gegen einen nachfolgenden Master-Start — die Singleton-Regel greift erst beim nächsten Start der anderen Session).
+Ein Lead registriert sich als `<ordner>-lead` (Marker- und Bot-Lead) oder unter seinem Spawn-Namen und adressiert den Master mit `to:"master"`. Ohne lebenden Master schlägt das mit `no live master` fehl; bei mehreren mit `ambiguous`. Ein Lead ist fest an `ADA_MASTER` gebunden: `to:"master"` löst auf den eigenen Master auf, jeder fremde Master wird abgelehnt. Bindet `restart` einen Lead neu, zeigt `ADA_MASTER` auf den aufrufenden Master. Ein Lead ohne `ADA_MASTER` übernimmt beim Start den einen lebenden Master als Ziel; hat die Session selbst noch keinen Master, kann sie sich per `promote` selbst zum Master machen (Rolle `master`, keine Sperre gegen einen nachfolgenden Master-Start — die Singleton-Regel greift erst beim nächsten Start der anderen Session).
 
 ## Guards
 
 - Subagent (`ctx.agent.kind !== "main"`): jede Aktion wird mit Fehler abgelehnt.
 - Master (`role === "master"`): alle Aktionen.
-- Lead und Peer: dürfen `list`, `send`, `wait`, `read`, `status`, `tail`; nicht `spawn`, `close`, `restart`, `interrupt`, `pause`, `unpause`, `resume`, `promote`.
-- `to:"all"` darf nur der Master und erreicht nur lebende Leads, keine Peers.
-- Kontrollziele (`close`, `restart`, `resume`, `interrupt`, `pause`, `unpause`) sind nur gespawnte Leads; Peers und der Master selbst werden abgelehnt. `promote` zielt auf eine lebende Nicht-Master-Session und nur vom Master oder von der Ziel-Session selbst aus.
+- Lead: darf `list`, `send`, `wait`, `read`, `status`, `tail`; nicht `spawn`, `close`, `restart`, `interrupt`, `pause`, `unpause`, `resume`, `promote`.
+- `to:"all"` darf nur der Master und erreicht nur lebende Leads.
+- Kontrollziele (`close`, `restart`, `resume`, `interrupt`, `pause`, `unpause`) sind nur gespawnte Leads; der Master selbst wird abgelehnt. `promote` zielt auf eine lebende Nicht-Master-Session und nur vom Master oder von der Ziel-Session selbst aus.
 - Kontroll-Aktionen (`close`, `restart`, `interrupt`, `pause`, `unpause`) auf die aufrufende Session sind gesperrt.
 
 ## Tests

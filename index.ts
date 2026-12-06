@@ -160,37 +160,32 @@ export async function botName(cwd: string): Promise<string | undefined> {
 	return typeof info?.name === "string" && info.name ? info.name : undefined;
 }
 
-/** An Orca chat runs in a bot home or a project root; a spawned lead runs in a terminal. */
-export function isOrcaChat(env: NodeJS.ProcessEnv = process.env): boolean {
-	return env.ORCA_STRUCTURED_SESSION === "1" || Boolean(env.ORCA_AGENT_SESSION_ID);
-}
-
-/** One master per bus: a second ADA_ROLE=master becomes a peer instead of splitting the role. */
+/** One master per bus: a second ADA_ROLE=master becomes a lead instead of splitting the role. */
 export function effectiveRole(
 	requested: string,
 	liveMasters_: AgentEntry[],
 	pid: number,
 ): { role: string; otherMaster?: AgentEntry } {
 	const otherMaster = requested === "master" ? liveMasters_.find(entry => entry.pid !== pid) : undefined;
-	return { role: otherMaster ? "peer" : requested, otherMaster };
+	return { role: otherMaster ? "lead" : requested, otherMaster };
 }
 
 /**
  * The declared role of a session: ADA_ROLE wins, then the MASTER/LEAD marker,
- * then the bot name (ADA is the master, any other bot a lead), then an Orca
- * chat — the first agent in a project root is its lead. Anything else is a peer.
+ * then the bot name (ADA is the master, any other bot a lead). Anything else
+ * is a lead: ADA is the only master, every other main agent is a lead.
  */
 export async function declaredRole(
 	cwd: string,
 	env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
+): Promise<string> {
 	const explicit = env.ADA_ROLE?.trim();
 	if (explicit) return explicit;
 	if (await hasMasterMarker(cwd)) return "master";
 	if (await hasLeadMarker(cwd)) return "lead";
 	const name = await botName(cwd);
-	if (name) return name === "ADA" ? "master" : "lead";
-	return isOrcaChat(env) ? "lead" : undefined;
+	if (name === "ADA") return "master";
+	return "lead";
 }
 
 /** Only spawned workers are controlled; a peer is the user's own session. */
@@ -255,11 +250,10 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		const bus = busDir();
 		const live = await listEntries(bus);
 		const seed = ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`;
-		const declared = await declaredRole(ctx.cwd, process.env);
-		const requested = declared ?? "peer";
+		const requested = await declaredRole(ctx.cwd, process.env);
 		const explicit = env("ADA_AGENT_NAME");
 		const { role, otherMaster } = effectiveRole(requested, liveMasters(live), process.pid);
-		if (otherMaster) warn(`master ${otherMaster.name} is running; this session is a peer`);
+		if (otherMaster) warn(`master ${otherMaster.name} is running; this session is a lead`);
 		const desired =
 			role === "master"
 				? explicit && explicit !== "master"
@@ -489,7 +483,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		name: "meta_orchestration",
 		label: "Meta-Orchestration",
 		description:
-			"Meta-orchestration: one master session spawns visible OMP leads and steers them over a file-based IRC bus. Start exactly one master with ADA_ROLE=master; every other main session is a peer that can list, send, read, status and tail but not spawn or close. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause, promote. A LEAD file in a session's cwd marks it a project lead. Leads have their own context, session file and terminal. This is not for task subagents. The master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
+			"Meta-orchestration: one master session (ADA) spawns visible OMP leads and steers them over a file-based IRC bus. ADA is detected by its bot name or a MASTER marker; every other main session is a lead (ADA_ROLE, LEAD marker, any other bot name, or a plain session) that can list, send, read, status and tail but not spawn or close. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause, promote. Leads have their own context, session file and terminal. This is not for task subagents. The master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
 		approval: "exec",
 		loadMode: "essential",
 		parameters,
@@ -613,7 +607,6 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 							entry =>
 								entry.name !== me.name &&
 								entry.role !== "master" &&
-								entry.role !== "peer" &&
 								agentStatus(entry) === "alive",
 						);
 						if (targets.length === 0) throw new Error("no live leads to broadcast to");

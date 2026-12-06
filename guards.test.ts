@@ -104,7 +104,7 @@ describe("effective role", () => {
 	test("the master role is a singleton", () => {
 		const other = agent("master-111111", "master", { pid: 4242 });
 		expect(effectiveRole("master", [], process.pid).role).toBe("master");
-		expect(effectiveRole("master", [other], process.pid)).toEqual({ role: "peer", otherMaster: other });
+		expect(effectiveRole("master", [other], process.pid)).toEqual({ role: "lead", otherMaster: other });
 		expect(effectiveRole("master", [other], 4242).role).toBe("master");
 		expect(effectiveRole("peer", [other], process.pid).role).toBe("peer");
 		expect(effectiveRole("lead", [], process.pid).role).toBe("lead");
@@ -184,12 +184,12 @@ describe("declared role", () => {
 		}
 	});
 
-	test("an Orca chat outside a bot home is the project's lead; a plain session is a peer", async () => {
+	test("a plain session is a lead: ADA is the only master", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "omp-chat-"));
 		try {
 			expect(await declaredRole(dir, { ORCA_STRUCTURED_SESSION: "1" })).toBe("lead");
 			expect(await declaredRole(dir, { ORCA_AGENT_SESSION_ID: "00230e15" })).toBe("lead");
-			expect(await declaredRole(dir, {})).toBeUndefined();
+			expect(await declaredRole(dir, {})).toBe("lead");
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

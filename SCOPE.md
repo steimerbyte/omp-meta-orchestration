@@ -5,7 +5,7 @@ Stand: 2026-11-24. v2 ersetzt die RPC-Architektur aus v1: Leads laufen **sichtba
 ## 1. Ziel
 
 - Genau eine **Master-Session** steuert projektübergreifend **Leads**, je Lead ein eigenes Terminal-Fenster (Orca als Frontend, Kitty/WezTerm als Fallback) mit vollständiger OMP-TUI. Der Mensch kann zusehen und eingreifen.
-- Jede andere OMP-Hauptsession ist ein **Peer**: Sie darf lesen und senden, aber nichts spawnen oder schließen. Ein zweiter Prozess mit `ADA_ROLE=master` wird zum Peer; die Steuerrolle bleibt bei einer Session.
+- Jede andere OMP-Hauptsession ist ein **Lead**: Sie darf lesen und senden, aber nichts spawnen oder schließen. ADA ist der einzige Master; ein zweiter Prozess mit `ADA_ROLE=master` wird zum Lead; die Steuerrolle bleibt bei einer Session.
 - Leads kommunizieren **projektübergreifend** miteinander und mit dem Master über einen IRC-Bus. **Subagents nicht.**
 - Ein Tool **`meta_orchestration`** in der Master-Session: `spawn`, `list`, `send`, `wait`, `read`, `close`, `restart`, `resume`, `status`, `interrupt`, `tail`, `pause`, `unpause`.
 
@@ -29,12 +29,11 @@ Master (Meta-Session, Tool `meta_orchestration`)
       inbox/<name>/*.json    Nachrichten: id, from, to, body, ts, broadcast?
 ```
 
-- Jeder **main**-Agent (Master, Peer und Lead) hat die Extension geladen, die sein Postfach alle 500 ms pollt und Nachrichten per `pi.sendMessage` zustellt. Idle ⇒ Turn startet; busy ⇒ `nextTurn`-Queue.
+- Jeder **main**-Agent (Master und Leads) hat die Extension geladen, die sein Postfach alle 500 ms pollt und Nachrichten per `pi.sendMessage` zustellt. Idle ⇒ Turn startet; busy ⇒ `nextTurn`-Queue.
 - **Subagents** (`ctx.agent.kind === "sub"`) pollen nicht und dürfen das Tool nicht benutzen.
 - **Register**: Jeder main-Agent schreibt bei `session_start` seinen Eintrag, aktualisiert ihn per Heartbeat (10 s) und markiert ihn bei `session_shutdown` als beendet. Die PID im Eintrag ist die des OMP-Prozesses.
-- **Master-Identität**: Nur eine Session mit `ADA_ROLE=master` oder einem `MASTER`-Marker im `cwd` (Bot-Home; von Hand gestartet, nie gespawnt) registriert sich als `master-######` (SHA-256 der Session-Datei, erste 4 Bytes mod 1e6, sechsstellig). Die ID bleibt über `--resume` stabil, eine fremde Session erbt sie nie — bei Belegung wird deterministisch die nächste freie ID gewählt. Anzeige `master #482913`, als Ziel `#482913`. Ein zweiter `ADA_ROLE=master` findet den lebenden Master im Register und wird Peer. `promote` (Master oder Ziel-Session) gibt einer lebenden Nicht-Master-Session die Rolle ohne Neustart.
-- **Peer-Identität**: `peer-######` aus demselben Hash; lesen und senden, kein Spawn. `to:"master"` löst auf den einen lebenden Master auf, ohne Master klarer Fehler.
-- **Lead-Identität**: `ADA_ROLE=lead`, `ADA_AGENT_NAME=<name>`, `ADA_MASTER=<master-######>`. Jeder Lead darf nur seinen Master adressieren (`to:"master"` löst auf ihn auf). Ein Bot-Home mit `LEAD`-Marker (ohne lebenden Master auf dem Bus) startet als Lead ohne vererbtes `ADA_MASTER` und übernimmt den einen lebenden Master als Ziel.
+- **Master-Identität**: Nur eine Session registriert sich als `master-######` (SHA-256 der Session-Datei, erste 4 Bytes mod 1e6, sechsstellig). Deklaration: `ADA_ROLE=master`, `MASTER`-Marker im `cwd` oder Bot-Name `ADA` (`bot.json`). Die ID bleibt über `--resume` stabil, eine fremde Session erbt sie nie — bei Belegung wird deterministisch die nächste freie ID gewählt. Anzeige `master #482913`, als Ziel `#482913`. Ein zweiter Master-Request findet den lebenden Master im Register und wird Lead. `promote` (Master oder Ziel-Session) gibt einer lebenden Nicht-Master-Session die Rolle ohne Neustart.
+- **Lead-Identität**: Jede andere OMP-Hauptsession — `ADA_ROLE=lead`, `LEAD`-Marker, jeder andere Bot-Name oder eine schlichte Session. Lead heißt `<ordner>-lead` (Marker-/Bot-Lead) bzw. `<name>` (gespawnt, `ADA_AGENT_NAME`), `ADA_MASTER=<master-######>` wird vererbt. Jeder Lead darf nur seinen Master adressieren (`to:"master"` löst auf ihn auf); ohne lebenden Master klarer Fehler.
 
 ## 4. Terminal-Adapter
 
@@ -94,10 +93,10 @@ Format: `{id, from, to, body, ts, broadcast?}` als JSON, atomar per `tmp`+`renam
 
 ## 7. Guards
 
-- `spawn`/`resume`/`close`/`restart`/`interrupt`/`pause`/`unpause` nur wenn `ctx.agent.kind === "main"` **und** `role === "master"`. Lead und Peer steuern keine anderen Agenten.
+- `spawn`/`resume`/`close`/`restart`/`interrupt`/`pause`/`unpause` nur wenn `ctx.agent.kind === "main"` **und** `role === "master"`. Leads steuern keine anderen Agenten.
 - `send`/`wait`/`read` nur für `main`; Subagents bekommen einen Fehler.
-- Broadcast `to:"all"` nur vom Master und nur an lebende Leads, nicht an Peers.
-- Kontrollziele (`close`, `restart`, `resume`, `interrupt`, `pause`, `unpause`) sind nur gespawnte Leads; Peers und Masters werden abgelehnt.
+- Broadcast `to:"all"` nur vom Master und nur an lebende Leads.
+- Kontrollziele (`close`, `restart`, `resume`, `interrupt`, `pause`, `unpause`) sind nur gespawnte Leads; Masters werden abgelehnt.
 - Postfach-Polling nur in `main`-Sessions; `session_shutdown` stoppt den Timer.
 
 ## 8. Was gegenüber Herdr wegfällt
