@@ -134,13 +134,14 @@ describe("markers", () => {
 		}
 	});
 
-	test("a marker claims its role only while no other master lives on the bus", () => {
+	test("only the master marker is blocked by a living master; the lead marker always claims", () => {
 		const other = agent("master-111111", "master", { pid: 4242 });
+		const peer = agent("peer-222222", "peer", { pid: 5555 });
 		expect(markerRole("master", [], process.pid)).toBe("master");
 		expect(markerRole("master", [other], process.pid)).toBeUndefined();
 		expect(markerRole("master", [other], 4242)).toBe("master");
 		expect(markerRole("lead", [], process.pid)).toBe("lead");
-		expect(markerRole("lead", [other], process.pid)).toBeUndefined();
+		expect(markerRole("lead", [other, peer], process.pid)).toBe("lead");
 		expect(markerRole(undefined, [], process.pid)).toBeUndefined();
 	});
 });

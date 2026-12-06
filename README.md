@@ -34,7 +34,7 @@ Ebenso dauerhaft als Projekt-Lead: Bot `KHADOR` mit Agent `omp` anlegen, dann in
 touch ~/.orca/bots/khador/LEAD
 ```
 
-`LEAD` und `MASTER` schließen sich aus: ist `MASTER` vorhanden, gewinnt es; fehlt ein lebender Master auf dem Bus, wird ein `LEAD`-Marker nicht gesetzt. Ein zweiter `ADA_ROLE=lead` bleibt Peer.
+`LEAD` und `MASTER` schließen sich aus: ist `MASTER` vorhanden, gewinnt es. `ADA_ROLE` gewinnt gegen beide Marker.
 
 Der Marker ist die Deklaration; die Rollenumsatzung passiert erst ein Neustart des Bot-Chats (Orca-Chat-Tab schließen und neu öffnen). Für einen laufenden Chat gibt es `meta_orchestration({action:"promote", target})`: der Master (oder die Ziel-Session selbst) schickt dem Ziel eine `promote`-Nachricht, und das Ziel registriert sich sofort ohne Neustart als `master-######` um.
 

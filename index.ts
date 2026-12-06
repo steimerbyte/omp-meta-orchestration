@@ -163,10 +163,10 @@ export function effectiveRole(
 	return { role: otherMaster ? "peer" : requested, otherMaster };
 }
 
-/** A marker only claims the role while no master lives on the bus: the master stays unique. */
+/** A MASTER marker claims the role only while no other master lives on the bus; a LEAD marker always claims. */
 export function markerRole(marker: "master" | "lead" | undefined, live: AgentEntry[], pid: number): string | undefined {
 	if (!marker) return undefined;
-	if (marker === "lead") return live.some(entry => entry.pid !== pid) ? undefined : "lead";
+	if (marker === "lead") return "lead";
 	const other = live.find(entry => entry.pid !== pid);
 	return other ? undefined : "master";
 }
