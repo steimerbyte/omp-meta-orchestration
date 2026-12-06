@@ -38,6 +38,8 @@ touch ~/.orca/bots/khador/LEAD
 
 Der Marker ist die Deklaration; die Rollenumsatzung passiert erst ein Neustart des Bot-Chats (Orca-Chat-Tab schließen und neu öffnen). Für einen laufenden Chat gibt es `meta_orchestration({action:"promote", target})`: der Master (oder die Ziel-Session selbst) schickt dem Ziel eine `promote`-Nachricht, und das Ziel registriert sich sofort ohne Neustart als `master-######` um.
 
+Ein LEAD-Marker ohne vererbtes `ADA_MASTER` bindet seinen Lead fest an den einen lebenden Master; ohne lebenden Master bleibt `to:"master"` unbeantwortet (Literal), bis einer startet.
+
 Das Profil des Referenz-Masters (SOUL) steht in [`docs/ada-profile.md`](docs/ada-profile.md); die laufende Kopie liegt in `~/.orca/bots/ada/SOUL.md`.
 
 Jede OMP-Session ohne `ADA_ROLE` und ohne `MASTER`-Marker ist ein Peer. Ein zweiter Prozess mit Master-Rolle erkennt den lebenden Master im Register und wird selbst Peer; die Rolle wird nie geteilt.
