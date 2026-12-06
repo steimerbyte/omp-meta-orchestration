@@ -9,11 +9,11 @@ import {
 	checkPromote,
 	checkSpawnName,
 	checkTool,
+	declaredRole,
 	effectiveRole,
 	hasLeadMarker,
 	hasMasterMarker,
 	isAcpMode,
-	markerRole,
 	masterRecipient,
 } from "./index";
 
@@ -133,16 +133,66 @@ describe("markers", () => {
 			await rm(dir, { recursive: true, force: true });
 		}
 	});
+});
 
-	test("only the master marker is blocked by a living master; the lead marker always claims", () => {
-		const other = agent("master-111111", "master", { pid: 4242 });
-		const peer = agent("peer-222222", "peer", { pid: 5555 });
-		expect(markerRole("master", [], process.pid)).toBe("master");
-		expect(markerRole("master", [other], process.pid)).toBeUndefined();
-		expect(markerRole("master", [other], 4242)).toBe("master");
-		expect(markerRole("lead", [], process.pid)).toBe("lead");
-		expect(markerRole("lead", [other, peer], process.pid)).toBe("lead");
-		expect(markerRole(undefined, [], process.pid)).toBeUndefined();
+
+describe("declared role", () => {
+	const botHome = async (name: string): Promise<string> => {
+		const dir = await mkdtemp(join(tmpdir(), "omp-bot-"));
+		await writeFile(join(dir, "bot.json"), JSON.stringify({ name }));
+		return dir;
+	};
+
+	test("ADA_ROLE wins over everything", async () => {
+		const dir = await botHome("ADA");
+		try {
+			expect(await declaredRole(dir, { ADA_ROLE: "peer" })).toBe("peer");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a MASTER file wins over the bot name", async () => {
+		const dir = await botHome("Khador");
+		try {
+			await writeFile(join(dir, "MASTER"), "");
+			expect(await declaredRole(dir, {})).toBe("master");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a LEAD file wins over the bot name", async () => {
+		const dir = await botHome("ADA");
+		try {
+			await writeFile(join(dir, "LEAD"), "");
+			expect(await declaredRole(dir, {})).toBe("lead");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the bot name declares the role: ADA is master, any other bot a lead", async () => {
+		const ada = await botHome("ADA");
+		const khador = await botHome("Khador");
+		try {
+			expect(await declaredRole(ada, {})).toBe("master");
+			expect(await declaredRole(khador, {})).toBe("lead");
+		} finally {
+			await rm(ada, { recursive: true, force: true });
+			await rm(khador, { recursive: true, force: true });
+		}
+	});
+
+	test("an Orca chat outside a bot home is the project's lead; a plain session is a peer", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "omp-chat-"));
+		try {
+			expect(await declaredRole(dir, { ORCA_STRUCTURED_SESSION: "1" })).toBe("lead");
+			expect(await declaredRole(dir, { ORCA_AGENT_SESSION_ID: "00230e15" })).toBe("lead");
+			expect(await declaredRole(dir, {})).toBeUndefined();
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });
 

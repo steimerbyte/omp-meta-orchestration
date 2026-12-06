@@ -15,6 +15,7 @@ import {
 	agentDir,
 	agentStatus,
 	busDir,
+	readJson,
 	claimIdName,
 	claimName,
 	listEntries,
@@ -153,6 +154,17 @@ export async function hasLeadMarker(cwd: string): Promise<boolean> {
 	return info?.isFile() ?? false;
 }
 
+/** The bot name in a bot home's bot.json; undefined outside a bot home or without bot.json. */
+export async function botName(cwd: string): Promise<string | undefined> {
+	const info = await readJson<{ name?: unknown }>(join(cwd, "bot.json"));
+	return typeof info?.name === "string" && info.name ? info.name : undefined;
+}
+
+/** An Orca chat runs in a bot home or a project root; a spawned lead runs in a terminal. */
+export function isOrcaChat(env: NodeJS.ProcessEnv = process.env): boolean {
+	return env.ORCA_STRUCTURED_SESSION === "1" || Boolean(env.ORCA_AGENT_SESSION_ID);
+}
+
 /** One master per bus: a second ADA_ROLE=master becomes a peer instead of splitting the role. */
 export function effectiveRole(
 	requested: string,
@@ -163,12 +175,22 @@ export function effectiveRole(
 	return { role: otherMaster ? "peer" : requested, otherMaster };
 }
 
-/** A MASTER marker claims the role only while no other master lives on the bus; a LEAD marker always claims. */
-export function markerRole(marker: "master" | "lead" | undefined, live: AgentEntry[], pid: number): string | undefined {
-	if (!marker) return undefined;
-	if (marker === "lead") return "lead";
-	const other = live.find(entry => entry.pid !== pid);
-	return other ? undefined : "master";
+/**
+ * The declared role of a session: ADA_ROLE wins, then the MASTER/LEAD marker,
+ * then the bot name (ADA is the master, any other bot a lead), then an Orca
+ * chat — the first agent in a project root is its lead. Anything else is a peer.
+ */
+export async function declaredRole(
+	cwd: string,
+	env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+	const explicit = env.ADA_ROLE?.trim();
+	if (explicit) return explicit;
+	if (await hasMasterMarker(cwd)) return "master";
+	if (await hasLeadMarker(cwd)) return "lead";
+	const name = await botName(cwd);
+	if (name) return name === "ADA" ? "master" : "lead";
+	return isOrcaChat(env) ? "lead" : undefined;
 }
 
 /** Only spawned workers are controlled; a peer is the user's own session. */
@@ -233,11 +255,8 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		const bus = busDir();
 		const live = await listEntries(bus);
 		const seed = ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`;
-		const masterMarker = await hasMasterMarker(ctx.cwd);
-		const leadMarker = await hasLeadMarker(ctx.cwd);
-		const marker = masterMarker ? "master" : leadMarker ? "lead" : undefined;
-		const claimed = markerRole(marker, live, process.pid);
-		const requested = env("ADA_ROLE") ?? claimed ?? "peer";
+		const declared = await declaredRole(ctx.cwd, process.env);
+		const requested = declared ?? "peer";
 		const explicit = env("ADA_AGENT_NAME");
 		const { role, otherMaster } = effectiveRole(requested, liveMasters(live), process.pid);
 		if (otherMaster) warn(`master ${otherMaster.name} is running; this session is a peer`);
