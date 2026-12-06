@@ -65,6 +65,7 @@ const ACTIONS = [
 	"tail",
 	"pause",
 	"unpause",
+	"promote",
 ] as const;
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -94,8 +95,8 @@ const ACTION_GLYPHS: Record<string, string> = {
 
 const ROLE_GLYPHS: Record<string, string> = {
 	master: "♛", // U+265B, safe in every font
-	lead: "\u{F0C0}", // users
-	peer: "\u{F007}", // user
+	lead: "☰", // U+2630, safe in every font (was U+F0C0, a Nerd Font glyph)
+	peer: "☏", // U+260F, safe in every font (was U+F007, a Nerd Font glyph)
 };
 
 const render = (details: unknown, text: string) => ({ content: [{ type: "text" as const, text }], details });
@@ -119,7 +120,7 @@ export const SUBAGENT_DENIED =
 export function checkTool(
 	action: string,
 	agentKind: string,
-	options: { role: string; to?: string },
+	options: { role: string; to?: string; target?: string },
 ): string | undefined {
 	if (agentKind !== "main") return SUBAGENT_DENIED;
 	if (options.role === "master") return undefined;
@@ -146,6 +147,12 @@ export async function hasMasterMarker(cwd: string): Promise<boolean> {
 	return info?.isFile() ?? false;
 }
 
+/** A folder with a LEAD file makes its OMP session a project lead — e.g. a bot home. */
+export async function hasLeadMarker(cwd: string): Promise<boolean> {
+	const info = await stat(join(cwd, "LEAD")).catch(() => undefined);
+	return info?.isFile() ?? false;
+}
+
 /** One master per bus: a second ADA_ROLE=master becomes a peer instead of splitting the role. */
 export function effectiveRole(
 	requested: string,
@@ -156,13 +163,21 @@ export function effectiveRole(
 	return { role: otherMaster ? "peer" : requested, otherMaster };
 }
 
+/** A marker only claims the role while no master lives on the bus: the master stays unique. */
+export function markerRole(marker: "master" | "lead" | undefined, live: AgentEntry[], pid: number): string | undefined {
+	if (!marker) return undefined;
+	if (marker === "lead") return live.some(entry => entry.pid !== pid) ? undefined : "lead";
+	const other = live.find(entry => entry.pid !== pid);
+	return other ? undefined : "master";
+}
+
 /** Only spawned workers are controlled; a peer is the user's own session. */
 export function checkControlTarget(name: string, role: string): string | undefined {
 	if (role !== "master" && role !== "peer") return undefined;
 	return `"${name}" is a ${role}, not a spawned lead; control it from its own session`;
 }
 
-/** "master" means the own master for a lead, the one live master for a peer. */
+/** "master" means the own master for a lead or peer; for a lead without one it stays literal. */
 export function masterRecipient(to: string, ownMaster: string | undefined, entries: AgentEntry[]): string {
 	if (to !== "master") return to;
 	if (ownMaster) return ownMaster;
@@ -187,6 +202,13 @@ export function checkSpawnName(name: string, masterName: string): string | undef
 	return undefined;
 }
 
+/** promote makes the target the one master; only the master or the target session may ask. */
+export function checkPromote(target: { name: string; role: string }, me: { name: string; role: string }): string | undefined {
+	if (target.role === "master") return `"${target.name}" is already the master`;
+	if (me.role === "master" || target.name === me.name) return undefined;
+	return "only the master (or the session itself) can promote";
+}
+
 export default function metaOrchestration(pi: ExtensionAPI) {
 	const z = pi.zod;
 	pi.setLabel("Meta-Orchestration");
@@ -209,14 +231,15 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 	}): Promise<Self> {
 		if (self) return self;
 		const bus = busDir();
+		const live = await listEntries(bus);
 		const seed = ctx.sessionManager.getSessionFile() ?? `pid:${process.pid}`;
-		const requested = env("ADA_ROLE") ?? ((await hasMasterMarker(ctx.cwd)) ? "master" : "peer");
+		const masterMarker = await hasMasterMarker(ctx.cwd);
+		const leadMarker = await hasLeadMarker(ctx.cwd);
+		const marker = masterMarker ? "master" : leadMarker ? "lead" : undefined;
+		const claimed = markerRole(marker, live, process.pid);
+		const requested = env("ADA_ROLE") ?? claimed ?? "peer";
 		const explicit = env("ADA_AGENT_NAME");
-		const { role, otherMaster } = effectiveRole(
-			requested,
-			liveMasters(await listEntries(bus)),
-			process.pid,
-		);
+		const { role, otherMaster } = effectiveRole(requested, liveMasters(live), process.pid);
 		if (otherMaster) warn(`master ${otherMaster.name} is running; this session is a peer`);
 		const desired =
 			role === "master"
@@ -248,6 +271,14 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 			heartbeat: Date.now(),
 		});
 		self = { name, role, bus, master: env("ADA_MASTER"), acp };
+		if (role === "lead" && !self.master) {
+			const master = liveMasters(live).find(entry => entry.pid !== process.pid);
+			if (master) {
+				const entry = await readEntry(bus, name);
+				if (entry) await writeEntry(bus, { ...entry, master: master.name });
+				self.master = master.name;
+			}
+		}
 		return self;
 	}
 
@@ -259,6 +290,16 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		const current = await readEntry(me.bus, me.name);
 		if (!current || current.pid !== process.pid) return; // name was taken over
 		await writeEntry(me.bus, { ...current, heartbeat: Date.now() });
+	}
+
+	/** The target re-registers itself as the one master; the old master stays registered. */
+	async function promoteSelf(bus: string, name: string): Promise<void> {
+		const entry = await readEntry(bus, name);
+		if (!entry || entry.pid !== process.pid) throw new Error(`"${name}" is not this process`);
+		const seed = entry.sessionFile ?? `pid:${process.pid}`;
+		const masterName = await claimIdName(bus, "master", seed);
+		await writeEntry(bus, { ...entry, name: masterName, role: "master", master: undefined });
+		self = { ...self!, name: masterName, role: "master", master: undefined };
 	}
 
 	function startHeartbeat(me: Self): void {
@@ -276,6 +317,13 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 				if (message.kind === "interrupt") {
 					await removeMessage(me.bus, me.name, message.file);
 					uiCtx?.abort();
+					continue;
+				}
+				// A promote is a bus message like any other: it re-registers the
+				// session as the one master without restarting it.
+				if (message.kind === "promote") {
+					await removeMessage(me.bus, me.name, message.file);
+					await promoteSelf(me.bus, me.name);
 					continue;
 				}
 				// ACP sessions have no turn to start: the message stays in the inbox
@@ -404,7 +452,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		text: z.string().optional().describe("send: message body"),
 		from: z.string().optional().describe("wait: only messages from this sender or prefix"),
 		timeoutMs: z.number().optional().describe("wait: timeout, default 60000"),
-		target: z.string().optional().describe("read/close/restart/status/interrupt/tail/pause/unpause: agent name or unique prefix"),
+		target: z.string().optional().describe("read/close/restart/status/interrupt/tail/pause/unpause/promote: agent name or unique prefix"),
 		lines: z.number().optional().describe("read/tail: trailing lines, default 40"),
 		source: z.enum(["session", "pane"]).optional().describe("tail: session JSONL (default) or the visible terminal pane"),
 	});
@@ -415,7 +463,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		name: "meta_orchestration",
 		label: "Meta-Orchestration",
 		description:
-			"Meta-orchestration: one master session spawns visible OMP leads and steers them over a file-based IRC bus. Start exactly one master with ADA_ROLE=master; every other main session is a peer that can list, send, read, status and tail but not spawn or close. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause. Leads have their own context, session file and terminal. This is not for task subagents. The master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
+			"Meta-orchestration: one master session spawns visible OMP leads and steers them over a file-based IRC bus. Start exactly one master with ADA_ROLE=master; every other main session is a peer that can list, send, read, status and tail but not spawn or close. Actions: list, spawn, send, wait, read, close, restart, resume, status, interrupt, tail, pause, unpause, promote. A LEAD file in a session's cwd marks it a project lead. Leads have their own context, session file and terminal. This is not for task subagents. The master has a six-digit id (master-######, shown as #######); a lead may only address its own master.",
 		approval: "exec",
 		loadMode: "essential",
 		parameters,
@@ -435,10 +483,23 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (ctx.agent.kind !== "main") throw new Error(SUBAGENT_DENIED);
 			const me = await ensureSelf(ctx);
-			const denied = checkTool(params.action, ctx.agent.kind, { role: me.role, to: params.to });
+			const denied = checkTool(params.action, ctx.agent.kind, { role: me.role, to: params.to, target: params.target });
 			if (denied) throw new Error(denied);
 
 			switch (params.action) {
+				case "promote": {
+					const entries = await listEntries(me.bus);
+					const entry = mustResolve(entries, need(params.target, "promote needs a target"));
+					const denied = checkPromote(entry, { name: me.name, role: me.role });
+					if (denied) throw new Error(denied);
+					if (entry.name === me.name) {
+						await promoteSelf(me.bus, me.name);
+						return render({ promoted: entry.name }, `♛ promoted ${me.name} to master`);
+					}
+					if (agentStatus(entry) !== "alive") throw new Error(`agent "${entry.name}" is ${agentStatus(entry)}`);
+					await postMessage(me.bus, { from: me.name, to: entry.name, body: "promote", kind: "promote" });
+					return render({ promoted: entry.name }, `♛ ${me.name} → ${entry.name}: promote queued`);
+				}
 				case "list": {
 					const entries = (await listEntries(me.bus)).sort((a, b) => a.startedAt - b.startedAt);
 					const rows = [];

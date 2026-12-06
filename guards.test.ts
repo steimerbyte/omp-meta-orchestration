@@ -6,11 +6,14 @@ import type { AgentEntry } from "./bus";
 import {
 	checkControlTarget,
 	checkLeadMessage,
+	checkPromote,
 	checkSpawnName,
 	checkTool,
 	effectiveRole,
+	hasLeadMarker,
 	hasMasterMarker,
 	isAcpMode,
+	markerRole,
 	masterRecipient,
 } from "./index";
 
@@ -36,9 +39,10 @@ describe("subagent guard", () => {
 
 describe("master guard", () => {
 	test("the master may use every action", () => {
-		for (const action of ["list", "spawn", "send", "wait", "read", "close", "resume"]) {
+		for (const action of ["list", "spawn", "send", "wait", "read", "close", "resume", "promote"]) {
 			expect(checkTool(action, "main", { role: "master" })).toBeUndefined();
 		}
+		expect(checkTool("promote", "main", { role: "master", target: "khador" })).toBeUndefined();
 		expect(checkTool("send", "main", { role: "master", to: "all" })).toBeUndefined();
 	});
 });
@@ -55,7 +59,7 @@ describe("non-master guard", () => {
 	test("neither may spawn, resume or close", () => {
 		for (const role of ["lead", "peer"]) {
 			for (const action of ["spawn", "resume", "close", "restart", "interrupt", "pause", "unpause"]) {
-				expect(checkTool(action, "main", { role })).toContain(`a ${role} cannot ${action}`);
+				expect(checkTool(action, "main", { role, target: "star-lead" })).toContain(`a ${role} cannot ${action}`);
 			}
 		}
 	});
@@ -107,7 +111,7 @@ describe("effective role", () => {
 	});
 });
 
-describe("master marker", () => {
+describe("markers", () => {
 	test("a MASTER file in the cwd marks the session as master", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "omp-master-"));
 		try {
@@ -117,6 +121,27 @@ describe("master marker", () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	test("a LEAD file in the cwd marks the session as lead", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "omp-lead-"));
+		try {
+			expect(await hasLeadMarker(dir)).toBe(false);
+			await writeFile(join(dir, "LEAD"), "");
+			expect(await hasLeadMarker(dir)).toBe(true);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a marker claims its role only while no other master lives on the bus", () => {
+		const other = agent("master-111111", "master", { pid: 4242 });
+		expect(markerRole("master", [], process.pid)).toBe("master");
+		expect(markerRole("master", [other], process.pid)).toBeUndefined();
+		expect(markerRole("master", [other], 4242)).toBe("master");
+		expect(markerRole("lead", [], process.pid)).toBe("lead");
+		expect(markerRole("lead", [other], process.pid)).toBeUndefined();
+		expect(markerRole(undefined, [], process.pid)).toBeUndefined();
 	});
 });
 
@@ -147,5 +172,14 @@ describe("acp mode", () => {
 		expect(isAcpMode(["omp", "--mode", "acp"])).toBe(true);
 		expect(isAcpMode(["omp", "--model", "x", "hello"])).toBe(false);
 		expect(isAcpMode(["omp", "--mode", "rpc"])).toBe(false);
+	});
+});
+
+describe("promote", () => {
+	test("only the master or the target session promotes", () => {
+		expect(checkPromote({ name: "khador", role: "peer" }, { name: "master-111111", role: "master" })).toBeUndefined();
+		expect(checkPromote({ name: "khador", role: "peer" }, { name: "khador", role: "peer" })).toBeUndefined();
+		expect(checkPromote({ name: "master-222222", role: "master" }, { name: "master-111111", role: "master" })).toContain("already the master");
+		expect(checkPromote({ name: "khador", role: "peer" }, { name: "star-lead", role: "lead" })).toBe("only the master (or the session itself) can promote");
 	});
 });

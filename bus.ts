@@ -39,7 +39,7 @@ export interface BusMessage {
 	body: string;
 	ts: number;
 	broadcast?: boolean;
-	kind?: "done" | "interrupt";
+	kind?: "done" | "interrupt" | "promote";
 }
 
 export interface PendingMessage extends BusMessage {
@@ -183,7 +183,7 @@ export async function listEntries(bus: string): Promise<AgentEntry[]> {
 
 export async function postMessage(
 	bus: string,
-	input: { from: string; to: string; body: string; broadcast?: boolean; kind?: "done" | "interrupt" },
+	input: { from: string; to: string; body: string; broadcast?: boolean; kind?: "done" | "interrupt" | "promote" },
 ): Promise<BusMessage> {
 	const message: BusMessage = {
 		id: newId(),
