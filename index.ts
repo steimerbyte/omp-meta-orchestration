@@ -395,17 +395,19 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 		if (await isPaused(me.bus, me.name)) return;
 		const messages = await pendingMessages(me.bus, me.name);
 		if (messages.length === 0) return;
+		// A promote re-registers the session without a turn of its own; the
+		// deliverable messages still ride along with this prompt.
+		const promotes = messages.filter(message => message.kind === "promote");
+		if (promotes.length > 0) {
+			for (const message of promotes) await removeMessage(me.bus, me.name, message.file);
+			await promoteSelf(me.bus, me.name);
+		}
 		const deliverable = messages.filter(message => message.kind !== "interrupt" && message.kind !== "promote");
+		if (deliverable.length === 0) return;
 		const text = deliverable
 			.map(message => `\u{F0E0} ${message.from} → ${me.name}: ${message.body}`)
 			.join("\n");
 		for (const message of deliverable) await removeMessage(me.bus, me.name, message.file);
-		// A promote re-registers the session without a turn of its own.
-		for (const message of messages.filter(message => message.kind === "promote")) {
-			await removeMessage(me.bus, me.name, message.file);
-			await promoteSelf(me.bus, me.name);
-		}
-		if (deliverable.length === 0) return;
 		return { message: { customType: "meta_orchestration", content: text, display: true } };
 	});
 
