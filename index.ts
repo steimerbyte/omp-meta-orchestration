@@ -248,7 +248,7 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 					: await claimIdName(bus, "master", seed)
 				: role === "peer"
 					? explicit ?? (await claimIdName(bus, "peer", seed))
-					: explicit ?? "lead";
+					: explicit ?? `${basename(ctx.cwd)}-lead`;
 		const name = claimName(desired, process.pid, await readEntry(bus, desired));
 		// A spawn tag wins; a hand-started session detects its own terminal.
 		const tagged = env("ADA_PANE_KIND");

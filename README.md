@@ -134,7 +134,7 @@ Am terminalen `agent_end` (nicht `willContinue`/`awaitingAsyncWork`) sendet ein 
 | Variable | Bedeutung |
 |---|---|
 | `ADA_ROLE` | `master` nur für die eine Steuer-Session (von Hand gesetzt); `lead` für gespawnte Worker; ohne Wert `peer`. Die Rechte hängen an dieser Rolle, nicht an der bloßen Existenz der Variable |
-| `ADA_AGENT_NAME` | Registername; Default für den Master `master-######`, für einen Peer `peer-######` (je sechsstellig aus der Session-Datei, Anzeige `#######`), für einen Lead `lead`. Ein expliziter Wert ≠ `master` gewinnt |
+| `ADA_AGENT_NAME` | Registername; Default für den Master `master-######`, für einen Peer `peer-######` (je sechsstellig aus der Session-Datei, Anzeige `#######`), für einen Lead `lead` (gespawnt) bzw. `<ordner>-lead` (Marker-Lead, z. B. `khador-lead`). Ein expliziter Wert ≠ `master` gewinnt |
 | `ADA_MASTER` | Name des Masters (`master-######`); Ziel des Auto-Notify, wird an Leads vererbt. Ein Lead darf nur diesen Master adressieren; ein Peer löst `to:"master"` auf den einen lebenden Master auf |
 | `ADA_PANE_KIND` | `orca`, `kitty` oder `wezterm`; vom Spawn gesetzt. Ohne Tag erkennt der Lead seinen Host selbst (`detectHost`). Bestimmt, welches Terminal den aufgezeichneten `paneId` steuert |
 | `KITTY_WINDOW_ID` | Fenster-ID des Kitty-Leads; landet mit `paneKind: "kitty"` im Register |
