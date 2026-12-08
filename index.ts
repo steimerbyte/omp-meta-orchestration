@@ -188,7 +188,20 @@ export async function declaredRole(
 	return "lead";
 }
 
-/** Only spawned workers are controlled; a peer is the user's own session. */
+/**
+ * A lead started before the master binds to the one live master once it
+ * appears; a bound lead never rebinds. Returns the name to write.
+ */
+export function bindMaster(
+	master: string | undefined,
+	entries: AgentEntry[],
+	pid: number,
+): string | undefined {
+	if (master) return master;
+	return liveMasters(entries).find(entry => entry.pid !== pid)?.name;
+}
+
+/** Only spawned workers are controlled; a master and a peer are not spawn targets. */
 export function checkControlTarget(name: string, role: string): string | undefined {
 	if (role !== "master" && role !== "peer") return undefined;
 	return `"${name}" is a ${role}, not a spawned lead; control it from its own session`;
@@ -302,7 +315,9 @@ export default function metaOrchestration(pi: ExtensionAPI) {
 	async function beat(me: Self): Promise<void> {
 		const current = await readEntry(me.bus, me.name);
 		if (!current || current.pid !== process.pid) return; // name was taken over
-		await writeEntry(me.bus, { ...current, heartbeat: Date.now() });
+		const master = bindMaster(current.master, await listEntries(me.bus), process.pid);
+		if (master && master !== current.master) self!.master = master;
+		await writeEntry(me.bus, { ...current, heartbeat: Date.now(), master });
 	}
 
 	/** The target re-registers itself as the one master; the old master stays registered. */

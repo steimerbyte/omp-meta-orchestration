@@ -32,7 +32,7 @@ Sein OMP-Prozess startet mit `cwd = ~/.orca/bots/ada` und wird beim nächsten Se
 
 Der Marker ist die Deklaration; die Rollenumsatzung passiert erst ein Neustart des Bot-Chats (Orca-Chat-Tab schließen und neu öffnen). Für einen laufenden Chat gibt es `meta_orchestration({action:"promote", target})`: der Master (oder die Ziel-Session selbst) schickt dem Ziel eine `promote`-Nachricht, und das Ziel registriert sich sofort ohne Neustart als `master-######` um.
 
-Ein LEAD-Marker ohne vererbtes `ADA_MASTER` bindet seinen Lead fest an den einen lebenden Master; ohne lebenden Master bleibt `to:"master"` unbeantwortet (Literal), bis einer startet.
+Ein LEAD-Marker ohne vererbtes `ADA_MASTER` bindet seinen Lead fest an den einen lebenden Master; ohne lebenden Master bleibt `to:"master"` unbeantwortet (Literal), bis einer startet. Startet ein Lead **vor** dem Master, bindet er beim ersten Heartbeat (10 s) an den einen lebenden Master, sobald einer erscheint — kein Neustart nötig. Ein gebundener Lead bindet nie um.
 
 Das Profil des Referenz-Masters (SOUL) steht in [`docs/ada-profile.md`](docs/ada-profile.md); die laufende Kopie liegt in `~/.orca/bots/ada/SOUL.md`.
 

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEntry } from "./bus";
 import {
+	bindMaster,
 	checkControlTarget,
 	checkLeadMessage,
 	checkPromote,
@@ -17,6 +19,14 @@ import {
 	masterRecipient,
 } from "./index";
 
+
+/** A real live pid that is not the test process, for liveness-dependent guards. */
+function livePid(): number {
+	const child = spawn("sleep", ["30"], { stdio: "ignore" });
+	const pid = child.pid;
+	child.unref();
+	return pid ?? 1;
+}
 const agent = (name: string, role: string, extra: Partial<AgentEntry> = {}): AgentEntry => ({
 	name,
 	role,
@@ -97,6 +107,28 @@ describe("master recipient", () => {
 		expect(checkLeadMessage({ name: "master-111111", role: "master" }, "master-482913")).toContain("master-482913");
 		expect(checkLeadMessage({ name: "master-111111", role: "master" }, undefined)).toContain("none recorded");
 		expect(checkLeadMessage({ name: "star-lead", role: "lead" }, "master-482913")).toBeUndefined();
+	});
+});
+
+describe("late master binding", () => {
+	test("a lead without a master binds to the one live master once it appears", () => {
+		const master = agent("master-111111", "master", { pid: livePid() });
+		expect(bindMaster(undefined, [master], process.pid)).toBe("master-111111");
+	});
+
+	test("a bound lead never rebinds", () => {
+		const master = agent("master-111111", "master", { pid: livePid() });
+		expect(bindMaster("master-222222", [master], process.pid)).toBe("master-222222");
+	});
+
+	test("no live master leaves the lead unbound", () => {
+		const dead = agent("master-111111", "master", { pid: 999_999, endedAt: 1 });
+		expect(bindMaster(undefined, [dead], process.pid)).toBeUndefined();
+	});
+
+	test("a lead never binds to itself", () => {
+		const me = agent("master-111111", "master", { pid: process.pid });
+		expect(bindMaster(undefined, [me], process.pid)).toBeUndefined();
 	});
 });
 
